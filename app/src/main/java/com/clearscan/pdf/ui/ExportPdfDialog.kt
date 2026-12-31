@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
@@ -23,6 +24,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,8 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.io.ExportedPdfInfo
 import com.clearscan.pdf.io.PdfExportOptions
@@ -51,6 +59,7 @@ import com.clearscan.pdf.ui.theme.SurfaceWhite
 import com.clearscan.pdf.ui.theme.TealContainer
 import com.clearscan.pdf.ui.theme.TealOnContainer
 import com.clearscan.pdf.ui.theme.TealPrimary
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,11 +84,27 @@ fun ExportPdfDialog(
             "ClearScan_$stamp"
         }
     }
-    var fileName by remember(state.visible, state.suggestedFileName) { mutableStateOf(defaultName) }
+    var fileNameField by remember(state.visible, state.suggestedFileName) {
+        mutableStateOf(
+            TextFieldValue(
+                text = defaultName,
+                selection = TextRange(0, defaultName.length)
+            )
+        )
+    }
+    val focusRequester = remember { FocusRequester() }
+    var selectOnNextFocus by remember(state.visible, state.suggestedFileName) { mutableStateOf(true) }
     var selectedSize by remember(state.visible) { mutableStateOf(PdfPageSize.A4) }
     var selectedQuality by remember(state.visible) { mutableStateOf(PdfQuality.ULTRA_HD) }
 
     val result = state.result
+
+    LaunchedEffect(state.visible, result, state.exporting) {
+        if (state.visible && result == null && !state.exporting) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -161,7 +186,7 @@ fun ExportPdfDialog(
                 state.exporting -> {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Memproses halaman ${state.progressCurrent} dari ${state.progressTotal} dengan Magic Color & Auto Deskew...",
+                            text = "Memproses halaman ${state.progressCurrent} dari ${state.progressTotal} dengan Magic Color & Rata Cetak...",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         LinearProgressIndicator(
@@ -182,12 +207,34 @@ fun ExportPdfDialog(
                 else -> {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
-                            value = fileName,
-                            onValueChange = { fileName = it },
+                            value = fileNameField,
+                            onValueChange = { fileNameField = it },
                             label = { Text("Nama File PDF") },
                             suffix = { Text(".pdf", color = SlateSubtle) },
+                            trailingIcon = {
+                                if (fileNameField.text.isNotEmpty()) {
+                                    IconButton(onClick = { fileNameField = TextFieldValue("") }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Clear,
+                                            contentDescription = "Hapus teks",
+                                            tint = SlateSubtle,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { fs ->
+                                    if (fs.isFocused && selectOnNextFocus) {
+                                        selectOnNextFocus = false
+                                        fileNameField = fileNameField.copy(
+                                            selection = TextRange(0, fileNameField.text.length)
+                                        )
+                                    }
+                                }
                         )
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -261,7 +308,7 @@ fun ExportPdfDialog(
                         onClick = {
                             onExport(
                                 PdfExportOptions(
-                                    fileName = fileName,
+                                    fileName = fileNameField.text,
                                     pageSize = selectedSize,
                                     quality = selectedQuality
                                 )

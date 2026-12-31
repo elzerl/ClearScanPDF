@@ -56,9 +56,13 @@ object MagicColorProcessor {
         val brightnessShift = brightness * 52f
         val isDocMode = params.preset == FilterPreset.AI_CLARITY ||
             params.preset == FilterPreset.MAGIC_COLOR ||
+            params.preset == FilterPreset.SHARPEN ||
             params.preset == FilterPreset.WHITE_PAPER ||
+            params.preset == FilterPreset.NO_SHADOW ||
             params.preset == FilterPreset.BW_DOCUMENT ||
-            params.preset == FilterPreset.GRAYSCALE
+            params.preset == FilterPreset.BW_CRISP ||
+            params.preset == FilterPreset.GRAYSCALE ||
+            params.preset == FilterPreset.ECO_PRINT
         val satScale = vibrance * 2.0f
 
         val bwCenter = 202f - brightness * 65f
@@ -174,8 +178,20 @@ object MagicColorProcessor {
                         val v = (smooth * 255f).roundToInt().coerceIn(0, 255)
                         out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                     }
+                    FilterPreset.BW_CRISP -> {
+                        val crispCenter = 208f - brightness * 65f
+                        val crispHalf = 14f
+                        val t = ((lum - (crispCenter - crispHalf)) / (2f * crispHalf)).coerceIn(0f, 1f)
+                        val smooth = t * t * (3f - 2f * t)
+                        val v = (smooth * 255f).roundToInt().coerceIn(0, 255)
+                        out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                    }
                     FilterPreset.GRAYSCALE -> {
                         val v = if (lum > 243f) 255 else lum.roundToInt().coerceIn(0, 255)
+                        out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+                    }
+                    FilterPreset.ECO_PRINT -> {
+                        val v = if (lum > 240f) 255 else (lum * 0.78f + 52f).roundToInt().coerceIn(48, 255)
                         out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                     }
                     else -> {
@@ -222,7 +238,12 @@ object MagicColorProcessor {
 
         // Stage D: Background-safe luminance unsharp mask for crisp text edges
         if (inkDetail > 0.15f && w >= 3 && h >= 3) {
-            val mult = if (params.preset == FilterPreset.AI_CLARITY) 1.05f else 0.85f
+            val mult = when (params.preset) {
+                FilterPreset.SHARPEN -> 1.12f
+                FilterPreset.AI_CLARITY -> 1.05f
+                FilterPreset.NO_SHADOW -> 0.72f
+                else -> 0.85f
+            }
             val amount = (inkDetail - 0.15f) * mult
             applyUnsharpMask(out, w, h, amount)
         }

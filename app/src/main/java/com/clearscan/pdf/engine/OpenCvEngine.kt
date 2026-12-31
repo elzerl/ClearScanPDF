@@ -803,7 +803,10 @@ object OpenCvEngine {
             val n = w * h
 
             // 1. Gentle bilateral denoise preserves razor-sharp text strokes while cleaning ISO noise
-            val working = if (params.preset == FilterPreset.AI_CLARITY || params.inkDetail > 0.35f) {
+            val working = if (params.preset == FilterPreset.AI_CLARITY ||
+                params.preset == FilterPreset.SHARPEN ||
+                params.inkDetail > 0.35f
+            ) {
                 Imgproc.bilateralFilter(srcBgr, denoisedBgr, 5, 18.0, 18.0)
                 denoisedBgr
             } else {
@@ -818,11 +821,22 @@ object OpenCvEngine {
                 working.clone()
             }
 
-            // 3. CIE-LAB local adaptive CLAHE micro-clarity (AI_CLARITY & MAGIC_COLOR)
-            val claheBgr = if (params.preset == FilterPreset.AI_CLARITY || params.preset == FilterPreset.MAGIC_COLOR) {
+            // 3. CIE-LAB local adaptive CLAHE micro-clarity (AI_CLARITY, SHARPEN & MAGIC_COLOR)
+            val claheBgr = if (params.preset == FilterPreset.AI_CLARITY ||
+                params.preset == FilterPreset.SHARPEN ||
+                params.preset == FilterPreset.MAGIC_COLOR
+            ) {
                 try {
-                    val clip = if (params.preset == FilterPreset.AI_CLARITY) 2.2 else 1.4
-                    val blendWeight = if (params.preset == FilterPreset.AI_CLARITY) 0.45f else 0.25f
+                    val clip = when (params.preset) {
+                        FilterPreset.SHARPEN -> 2.4
+                        FilterPreset.AI_CLARITY -> 2.2
+                        else -> 1.4
+                    }
+                    val blendWeight = when (params.preset) {
+                        FilterPreset.SHARPEN -> 0.48f
+                        FilterPreset.AI_CLARITY -> 0.45f
+                        else -> 0.25f
+                    }
                     applyInkOnlyClahe(flatBgr, clip, blendWeight)
                 } finally {
                     flatBgr.release()
@@ -846,7 +860,12 @@ object OpenCvEngine {
 
             // 5. Background-safe OpenCV unsharp mask for razor-sharp thin text
             val finalMat = if (params.inkDetail > 0.15f && w >= 3 && h >= 3) {
-                val mult = if (params.preset == FilterPreset.AI_CLARITY) 0.95 else 0.78
+                val mult = when (params.preset) {
+                    FilterPreset.SHARPEN -> 1.02
+                    FilterPreset.AI_CLARITY -> 0.95
+                    FilterPreset.NO_SHADOW -> 0.65
+                    else -> 0.78
+                }
                 val amount = (params.inkDetail - 0.15f) * mult
                 Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), 1.1)
                 Core.addWeighted(outBgr, 1.0 + amount, blurBgr, -amount, 0.0, sharpBgr)
@@ -1136,9 +1155,13 @@ object OpenCvEngine {
         val brightnessShift = brightness * 52f
         val isDocMode = params.preset == FilterPreset.AI_CLARITY ||
             params.preset == FilterPreset.MAGIC_COLOR ||
+            params.preset == FilterPreset.SHARPEN ||
             params.preset == FilterPreset.WHITE_PAPER ||
+            params.preset == FilterPreset.NO_SHADOW ||
             params.preset == FilterPreset.BW_DOCUMENT ||
-            params.preset == FilterPreset.GRAYSCALE
+            params.preset == FilterPreset.BW_CRISP ||
+            params.preset == FilterPreset.GRAYSCALE ||
+            params.preset == FilterPreset.ECO_PRINT
         val satScale = vibrance * 2.0f
         val bwCenter = 202f - brightness * 65f
         val bwHalfWidth = 24f
@@ -1198,8 +1221,24 @@ object OpenCvEngine {
                     bgr[i + 1] = v
                     bgr[i + 2] = v
                 }
+                FilterPreset.BW_CRISP -> {
+                    val crispCenter = 208f - brightness * 65f
+                    val crispHalf = 14f
+                    val t = ((lum - (crispCenter - crispHalf)) / (2f * crispHalf)).coerceIn(0f, 1f)
+                    val smooth = t * t * (3f - 2f * t)
+                    val v = (smooth * 255f).roundToInt().coerceIn(0, 255).toByte()
+                    bgr[i] = v
+                    bgr[i + 1] = v
+                    bgr[i + 2] = v
+                }
                 FilterPreset.GRAYSCALE -> {
                     val v = (if (lum > 243f) 255 else lum.roundToInt().coerceIn(0, 255)).toByte()
+                    bgr[i] = v
+                    bgr[i + 1] = v
+                    bgr[i + 2] = v
+                }
+                FilterPreset.ECO_PRINT -> {
+                    val v = (if (lum > 240f) 255 else (lum * 0.78f + 52f).roundToInt().coerceIn(48, 255)).toByte()
                     bgr[i] = v
                     bgr[i + 1] = v
                     bgr[i + 2] = v

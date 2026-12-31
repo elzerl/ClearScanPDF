@@ -34,6 +34,7 @@ import kotlin.math.roundToInt
 
 enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
     A4("A4", 595, 842),
+    FOLIO("Folio (F4)", 610, 935),
     AUTO_FIT("Sesuai Asli", 0, 0),
     LETTER("Letter", 612, 792),
     LEGAL("Legal", 612, 1008)

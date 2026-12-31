@@ -298,6 +298,51 @@ class MagicColorProcessorTest {
     }
 
     @Test
+    fun newTemplatesSharpenNoShadowBwCrispAndEcoPrintWorkCorrectly() {
+        val src = buildShadowedYellowDocument()
+
+        val sharpen = MagicColorProcessor.enhance(src, FilterPreset.SHARPEN.defaultParams())
+        val (shr, shg, shb) = sampleAvgRgb(sharpen, 560, 760)
+        assertTrue("SHARPEN shadowed paper should be white: ($shr,$shg,$shb)", shr >= 245f && shg >= 245f && shb >= 245f)
+
+        val noShadow = MagicColorProcessor.enhance(src, FilterPreset.NO_SHADOW.defaultParams())
+        val (nsr, nsg, nsb) = sampleAvgRgb(noShadow, 560, 760)
+        assertTrue("NO_SHADOW shadowed paper should be white: ($nsr,$nsg,$nsb)", nsr >= 248f && nsg >= 248f && nsb >= 248f)
+
+        val bwCrisp = MagicColorProcessor.enhance(src, FilterPreset.BW_CRISP.defaultParams())
+        for (i in 0 until bwCrisp.pixels.size step 41) {
+            val c = bwCrisp.pixels[i]
+            assertEquals("BW_CRISP R==G", (c ushr 16) and 0xFF, (c ushr 8) and 0xFF)
+            assertEquals("BW_CRISP G==B", (c ushr 8) and 0xFF, c and 0xFF)
+        }
+        val (bcr, _, _) = sampleAvgRgb(bwCrisp, 560, 760)
+        assertTrue("BW_CRISP background should be pure white: $bcr", bcr >= 254f)
+
+        val eco = MagicColorProcessor.enhance(src, FilterPreset.ECO_PRINT.defaultParams())
+        for (i in 0 until eco.pixels.size step 41) {
+            val c = eco.pixels[i]
+            assertEquals("ECO_PRINT R==G", (c ushr 16) and 0xFF, (c ushr 8) and 0xFF)
+            assertEquals("ECO_PRINT G==B", (c ushr 8) and 0xFF, c and 0xFF)
+        }
+        val (ecob, _, _) = sampleAvgRgb(eco, 560, 760)
+        assertTrue("ECO_PRINT background should be pure white: $ecob", ecob >= 254f)
+
+        val (btr, btg, btb) = sampleAvgRgb(bwCrisp, 100, 125, r = 2)
+        val (etr, etg, etb) = sampleAvgRgb(eco, 100, 125, r = 2)
+        val bwTextLum = 0.299f * btr + 0.587f * btg + 0.114f * btb
+        val ecoTextLum = 0.299f * etr + 0.587f * etg + 0.114f * etb
+        assertTrue("ECO_PRINT ink ($ecoTextLum) should be lighter than BW_CRISP ink ($bwTextLum)", ecoTextLum > bwTextLum)
+    }
+
+    @Test
+    fun folioPaperSizeMatchesF4Dimensions() {
+        val folio = com.clearscan.pdf.io.PdfPageSize.FOLIO
+        assertEquals("Folio (F4)", folio.label)
+        assertEquals(610, folio.widthPt)
+        assertEquals(935, folio.heightPt)
+    }
+
+    @Test
     fun openCvEngineFallsBackSafelyOnJvm() {
         // Must never throw UnsatisfiedLinkError on JVM unit test runner
         val ready = OpenCvEngine.ensureInitialized()

@@ -7,10 +7,16 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -26,24 +32,32 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.PaperCornerSnapper
 import com.clearscan.pdf.engine.PointF2D
+import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
 import com.clearscan.pdf.ui.theme.EmeraldAccent
 import com.clearscan.pdf.ui.theme.TealPrimary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Reusable CamScanner-style 8-handle perspective crop overlay with a live
- * 2.5x circular magnifier loupe that auto-dodges the user's finger.
+ * Reusable CamScanner-style 8-handle perspective crop overlay with:
+ * - Live 2.5x circular magnifier loupe that auto-dodges the user's finger
+ * - Optional magnetic auto-snap to detected paper corners, Harris peaks, and edge ridges
  *
  * Handles:
  *  - 0..3: 4 corner circles (TL, TR, BR, BL)
@@ -54,9 +68,11 @@ fun CropOverlayCanvas(
     bitmap: Bitmap,
     quad: CropQuad,
     onQuadChange: (CropQuad) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    magneticSnapEnabled: Boolean = true
 ) {
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val cornerRadiusPx = with(density) { 11.dp.toPx() }
     val hitRadiusPx = with(density) { 36.dp.toPx() }
     val edgePillLenPx = with(density) { 26.dp.toPx() }
@@ -67,8 +83,20 @@ fun CropOverlayCanvas(
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
     val currentQuad by rememberUpdatedState(quad)
     val currentOnChange by rememberUpdatedState(onQuadChange)
+    val currentSnapEnabled by rememberUpdatedState(magneticSnapEnabled)
+
+    val snapper by produceState<PaperCornerSnapper?>(initialValue = null, key1 = bitmap) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { PaperCornerSnapper.build(bitmap.toImageBuffer()) }.getOrNull()
+        }
+    }
+    val currentSnapper by rememberUpdatedState(snapper)
+
     var activeHandle by remember { mutableIntStateOf(-1) }
     var loupeTargetNorm by remember { mutableStateOf<PointF2D?>(null) }
+    var isSnapped by remember { mutableStateOf(false) }
+    var snapLabel by remember { mutableStateOf("") }
+    var rawDragQuad by remember { mutableStateOf<CropQuad?>(null) }
 
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val boxW = with(density) { maxWidth.toPx() }
@@ -124,6 +152,9 @@ fun CropOverlayCanvas(
                                 }
 
                                 activeHandle = bestIdx
+                                rawDragQuad = if (bestIdx in 0..7) currentQuad else null
+                                isSnapped = false
+                                snapLabel = ""
                                 loupeTargetNorm = if (bestIdx in 0..3) {
                                     currentQuad.asList()[bestIdx]
                                 } else if (bestIdx in 4..7) {
@@ -137,33 +168,67 @@ fun CropOverlayCanvas(
                             onDragEnd = {
                                 activeHandle = -1
                                 loupeTargetNorm = null
+                                rawDragQuad = null
+                                isSnapped = false
+                                snapLabel = ""
                             },
                             onDragCancel = {
                                 activeHandle = -1
                                 loupeTargetNorm = null
+                                rawDragQuad = null
+                                isSnapped = false
+                                snapLabel = ""
                             },
                             onDrag = { change, dragAmount ->
                                 val idx = activeHandle
-                                if (idx !in 0..7) return@detectDragGestures
+                                val rawBase = rawDragQuad
+                                if (idx !in 0..7 || rawBase == null) return@detectDragGestures
                                 change.consume()
 
                                 val dx = dragAmount.x / imgW
                                 val dy = dragAmount.y / imgH
-                                val nextQuad = if (idx in 0..3) {
-                                    val pts = currentQuad.asList().toMutableList()
-                                    val nx = (pts[idx].x + dx).coerceIn(0f, 1f)
-                                    val ny = (pts[idx].y + dy).coerceIn(0f, 1f)
-                                    pts[idx] = PointF2D(nx, ny)
-                                    loupeTargetNorm = pts[idx]
-                                    CropQuad(pts[0], pts[1], pts[2], pts[3])
+                                val wasSnapped = isSnapped
+                                val activeSnapper = if (currentSnapEnabled) currentSnapper else null
+
+                                val nextQuad: CropQuad
+                                if (idx in 0..3) {
+                                    val rawPts = rawBase.asList().toMutableList()
+                                    val rawPt = PointF2D(
+                                        (rawPts[idx].x + dx).coerceIn(0f, 1f),
+                                        (rawPts[idx].y + dy).coerceIn(0f, 1f)
+                                    )
+                                    rawPts[idx] = rawPt
+                                    val updatedRaw = CropQuad(rawPts[0], rawPts[1], rawPts[2], rawPts[3])
+                                    rawDragQuad = updatedRaw
+
+                                    val snapRes = activeSnapper?.snapCorner(rawPt)
+                                    val finalPt = snapRes?.point ?: rawPt
+                                    isSnapped = snapRes?.snapped == true
+                                    snapLabel = if (isSnapped) snapRes!!.label else ""
+
+                                    val dispPts = updatedRaw.asList().toMutableList()
+                                    dispPts[idx] = finalPt
+                                    loupeTargetNorm = finalPt
+                                    nextQuad = CropQuad(dispPts[0], dispPts[1], dispPts[2], dispPts[3])
                                 } else {
                                     val edge = idx - 4
-                                    val moved = currentQuad.moveEdgeMidpoint(edge, dx, dy)
-                                    val pts = moved.asList()
+                                    val updatedRaw = rawBase.moveEdgeMidpoint(edge, dx, dy)
+                                    rawDragQuad = updatedRaw
+
+                                    val snapPair = activeSnapper?.snapEdge(updatedRaw, edge)
+                                    val finalQuad = snapPair?.first ?: updatedRaw
+                                    isSnapped = snapPair?.second == true
+                                    snapLabel = if (isSnapped) "Tepi Kertas" else ""
+
+                                    val pts = finalQuad.asList()
                                     val a = pts[edge]
                                     val b = pts[(edge + 1) % 4]
                                     loupeTargetNorm = PointF2D((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
-                                    moved
+                                    nextQuad = finalQuad
+                                }
+
+                                if (isSnapped && !wasSnapped) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 currentOnChange(nextQuad)
                             }
@@ -175,6 +240,10 @@ fun CropOverlayCanvas(
                 val br = Offset(offsetX + quad.bottomRight.x * imgW, offsetY + quad.bottomRight.y * imgH)
                 val bl = Offset(offsetX + quad.bottomLeft.x * imgW, offsetY + quad.bottomLeft.y * imgH)
                 val corners = listOf(tl, tr, br, bl)
+
+                val snapGold = Color(0xFFFBBF24)
+                val borderCyan = Color(0xFF2DD4BF)
+                val activeBorderColor = if (isSnapped) snapGold else borderCyan
 
                 // Dimmed exterior mask using EvenOdd fill
                 val maskPath = Path().apply {
@@ -209,7 +278,7 @@ fun CropOverlayCanvas(
                     )
                 }
 
-                // Glowing cyan/emerald border matching CamScanner clarity
+                // Glowing cyan/emerald border (shifts subtle gold glow when magnetically locked)
                 val borderPath = Path().apply {
                     moveTo(tl.x, tl.y)
                     lineTo(tr.x, tr.y)
@@ -217,8 +286,8 @@ fun CropOverlayCanvas(
                     lineTo(bl.x, bl.y)
                     close()
                 }
-                drawPath(borderPath, color = Color(0xFF2DD4BF).copy(alpha = 0.28f), style = Stroke(width = 10f))
-                drawPath(borderPath, color = Color(0xFF2DD4BF), style = Stroke(width = 4f))
+                drawPath(borderPath, color = activeBorderColor.copy(alpha = 0.28f), style = Stroke(width = 10f))
+                drawPath(borderPath, color = borderCyan, style = Stroke(width = 4f))
 
                 // 4 edge midpoint pill handles
                 for (edge in 0..3) {
@@ -227,6 +296,7 @@ fun CropOverlayCanvas(
                     val mid = Offset((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f)
                     val angleDeg = Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
                     val isDragging = activeHandle == (4 + edge)
+                    val strokeColor = if (isDragging && isSnapped) snapGold else borderCyan
                     rotate(degrees = angleDeg, pivot = mid) {
                         val len = if (isDragging) edgePillLenPx * 1.2f else edgePillLenPx
                         val thick = if (isDragging) edgePillThickPx * 1.2f else edgePillThickPx
@@ -238,11 +308,11 @@ fun CropOverlayCanvas(
                             cornerRadius = CornerRadius(thick * 0.5f, thick * 0.5f)
                         )
                         drawRoundRect(
-                            color = Color(0xFF2DD4BF),
+                            color = strokeColor,
                             topLeft = topLeftPill,
                             size = Size(len, thick),
                             cornerRadius = CornerRadius(thick * 0.5f, thick * 0.5f),
-                            style = Stroke(width = 3f)
+                            style = Stroke(width = if (isDragging && isSnapped) 4.5f else 3f)
                         )
                     }
                 }
@@ -250,16 +320,17 @@ fun CropOverlayCanvas(
                 // 4 corner circle handles
                 corners.forEachIndexed { i, pt ->
                     val isDragging = activeHandle == i
+                    val strokeColor = if (isDragging && isSnapped) snapGold else borderCyan
                     drawCircle(
                         color = if (isDragging) Color.White else TealPrimary,
                         radius = if (isDragging) cornerRadiusPx * 1.25f else cornerRadiusPx,
                         center = pt
                     )
                     drawCircle(
-                        color = Color(0xFF2DD4BF),
+                        color = strokeColor,
                         radius = if (isDragging) cornerRadiusPx * 1.25f else cornerRadiusPx,
                         center = pt,
-                        style = Stroke(width = 4f)
+                        style = Stroke(width = if (isDragging && isSnapped) 5.5f else 4f)
                     )
                 }
 
@@ -275,7 +346,6 @@ fun CropOverlayCanvas(
                     val loupeCy = loupeRadiusPx + loupeMarginPx
                     val loupeCenter = Offset(loupeCx, loupeCy)
 
-                    // Source patch around dragged handle (2.5x zoom relative to displayed image scale)
                     val srcCenterX = target.x * (bitmap.width - 1f)
                     val srcCenterY = target.y * (bitmap.height - 1f)
                     val displayedSrcPxPerCanvasPx = 1f / scale
@@ -297,13 +367,13 @@ fun CropOverlayCanvas(
                         )
                     }
 
-                    // Drop shadow behind loupe
                     drawCircle(
                         color = Color.Black.copy(alpha = 0.55f),
                         radius = loupeRadiusPx + 5f,
                         center = loupeCenter
                     )
 
+                    val ringColor = if (isSnapped) snapGold else EmeraldAccent
                     clipPath(clipCircle) {
                         drawRect(
                             color = Color(0xFF0F172A),
@@ -323,28 +393,34 @@ fun CropOverlayCanvas(
                                 (loupeRadiusPx * 2f).roundToInt()
                             )
                         )
-                        // Crosshair inside loupe
-                        val chColor = Color(0xFF2DD4BF)
-                        drawLine(
-                            chColor,
-                            Offset(loupeCx - 18f, loupeCy),
-                            Offset(loupeCx + 18f, loupeCy),
-                            strokeWidth = 2.5f
-                        )
-                        drawLine(
-                            chColor,
-                            Offset(loupeCx, loupeCy - 18f),
-                            Offset(loupeCx, loupeCy + 18f),
-                            strokeWidth = 2.5f
-                        )
+                        val chColor = if (isSnapped) snapGold else borderCyan
+                        drawLine(chColor, Offset(loupeCx - 18f, loupeCy), Offset(loupeCx + 18f, loupeCy), strokeWidth = 2.5f)
+                        drawLine(chColor, Offset(loupeCx, loupeCy - 18f), Offset(loupeCx, loupeCy + 18f), strokeWidth = 2.5f)
                         drawCircle(chColor, radius = 5f, center = loupeCenter, style = Stroke(width = 2f))
                     }
 
                     drawCircle(
-                        color = EmeraldAccent,
+                        color = ringColor,
                         radius = loupeRadiusPx,
                         center = loupeCenter,
-                        style = Stroke(width = 4.5f)
+                        style = Stroke(width = if (isSnapped) 5.5f else 4.5f)
+                    )
+                }
+            }
+
+            if (isSnapped && snapLabel.isNotEmpty() && activeHandle in 0..7) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xE678350F),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                ) {
+                    Text(
+                        text = "Magnet: $snapLabel",
+                        color = Color(0xFFFDE68A),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                 }
             }

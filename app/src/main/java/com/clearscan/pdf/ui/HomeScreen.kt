@@ -70,12 +70,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +102,7 @@ import com.clearscan.pdf.ui.theme.TealDark
 import com.clearscan.pdf.ui.theme.TealOnContainer
 import com.clearscan.pdf.ui.theme.TealPrimary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -408,32 +414,67 @@ fun HomeScreen(
             val stamp = SimpleDateFormat("dd MMM HH.mm", Locale("id", "ID")).format(Date())
             "Dokumen $stamp"
         }
-        var title by remember { mutableStateOf(suggested) }
+        var titleField by remember {
+            mutableStateOf(
+                TextFieldValue(
+                    text = suggested,
+                    selection = TextRange(0, suggested.length)
+                )
+            )
+        }
+        val focusRequester = remember { FocusRequester() }
+        var selectOnNextFocus by remember { mutableStateOf(true) }
+
+        LaunchedEffect(Unit) {
+            delay(60)
+            runCatching { focusRequester.requestFocus() }
+        }
+
         AlertDialog(
             onDismissRequest = { showCreateDocDialog = false },
             containerColor = SurfaceWhite,
             title = { Text("Dokumen Scan Baru") },
             text = {
                 OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
+                    value = titleField,
+                    onValueChange = { titleField = it },
                     label = { Text("Nama Dokumen") },
+                    trailingIcon = {
+                        if (titleField.text.isNotEmpty()) {
+                            IconButton(onClick = { titleField = TextFieldValue("") }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = "Hapus teks",
+                                    tint = SlateSubtle,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { fs ->
+                            if (fs.isFocused && selectOnNextFocus) {
+                                selectOnNextFocus = false
+                                titleField = titleField.copy(selection = TextRange(0, titleField.text.length))
+                            }
+                        }
                 )
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         showCreateDocDialog = false
-                        onCreateDocument(title, false)
+                        onCreateDocument(titleField.text, false)
                     }) {
                         Text("Simpan", color = TealDark)
                     }
                     Button(
                         onClick = {
                             showCreateDocDialog = false
-                            onCreateDocument(title, true)
+                            onCreateDocument(titleField.text, true)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
                     ) {
@@ -540,25 +581,60 @@ fun RenameTextDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var text by remember(initialValue) { mutableStateOf(initialValue) }
+    var textField by remember(initialValue) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialValue,
+                selection = TextRange(0, initialValue.length)
+            )
+        )
+    }
+    val focusRequester = remember { FocusRequester() }
+    var selectOnNextFocus by remember(initialValue) { mutableStateOf(true) }
+
+    LaunchedEffect(initialValue) {
+        delay(60)
+        runCatching { focusRequester.requestFocus() }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceWhite,
         title = { Text(title) },
         text = {
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
+                value = textField,
+                onValueChange = { textField = it },
                 label = { Text(label) },
                 suffix = suffix?.let { s -> { Text(s, color = SlateSubtle) } },
+                trailingIcon = {
+                    if (textField.text.isNotEmpty()) {
+                        IconButton(onClick = { textField = TextFieldValue("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Clear,
+                                contentDescription = "Hapus teks",
+                                tint = SlateSubtle,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { fs ->
+                        if (fs.isFocused && selectOnNextFocus) {
+                            selectOnNextFocus = false
+                            textField = textField.copy(selection = TextRange(0, textField.text.length))
+                        }
+                    }
             )
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(text) },
-                enabled = text.trim().isNotEmpty(),
+                onClick = { onConfirm(textField.text) },
+                enabled = textField.text.trim().isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
             ) {
                 Text("Simpan")

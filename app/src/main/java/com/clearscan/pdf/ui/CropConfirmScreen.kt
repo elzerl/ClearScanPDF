@@ -2,6 +2,7 @@ package com.clearscan.pdf.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material3.Button
@@ -35,8 +37,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +63,8 @@ fun CropConfirmScreen(
     onFullCrop: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    var magneticSnap by remember { mutableStateOf(true) }
+
     Scaffold(
         containerColor = Color(0xFF0B1120),
         topBar = {
@@ -79,9 +88,39 @@ fun CropConfirmScreen(
                         if (state.rawWidth > 0 && state.rawHeight > 0) {
                             Text(
                                 text = "RAW ${state.rawWidth}×${state.rawHeight} • Geser sudut atau sisi",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = EmeraldAccent
-                                )
+                                style = MaterialTheme.typography.labelSmall.copy(color = EmeraldAccent)
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (magneticSnap) Color(0xFF78350F) else Color.White.copy(alpha = 0.14f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (magneticSnap) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.3f)
+                        ),
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { magneticSnap = !magneticSnap }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (magneticSnap) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (magneticSnap) "Magnet ON" else "Magnet OFF",
+                                color = if (magneticSnap) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
@@ -107,6 +146,7 @@ fun CropConfirmScreen(
                         bitmap = bmp,
                         quad = state.cropDraft,
                         onQuadChange = onQuadChange,
+                        magneticSnapEnabled = magneticSnap,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(14.dp)
