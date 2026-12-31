@@ -17,6 +17,7 @@ import com.clearscan.pdf.state.ScannerController
 import com.clearscan.pdf.state.Screen
 import com.clearscan.pdf.ui.CameraScreen
 import com.clearscan.pdf.ui.CropConfirmScreen
+import com.clearscan.pdf.ui.DocumentDetailScreen
 import com.clearscan.pdf.ui.EditorScreen
 import com.clearscan.pdf.ui.ExportPdfDialog
 import com.clearscan.pdf.ui.HomeScreen
@@ -37,11 +38,17 @@ class MainActivity : ComponentActivity() {
             ClearScanTheme {
                 val state by controller.uiState.collectAsState()
 
+                val activeTargetDocId: String? = when (val s = state.screen) {
+                    is Screen.DocumentDetail -> s.docId
+                    is Screen.Camera -> s.targetDocId
+                    else -> null
+                }
+
                 val pdfPicker = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocument()
                 ) { uri ->
                     if (uri != null) {
-                        controller.importPdfUri(uri)
+                        controller.importPdfUri(uri, targetDocId = activeTargetDocId)
                     }
                 }
 
@@ -49,7 +56,7 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.GetMultipleContents()
                 ) { uris ->
                     if (uris.isNotEmpty()) {
-                        controller.importGalleryImages(uris)
+                        controller.importGalleryImages(uris, targetDocId = activeTargetDocId)
                     }
                 }
 
@@ -60,7 +67,7 @@ class MainActivity : ComponentActivity() {
                         val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
                         val uris = scanResult?.pages?.mapNotNull { it.imageUri }.orEmpty()
                         if (uris.isNotEmpty()) {
-                            controller.importMlKitPages(uris)
+                            controller.importMlKitPages(uris, targetDocId = activeTargetDocId)
                         }
                     }
                 }
@@ -95,47 +102,86 @@ class MainActivity : ComponentActivity() {
                 when (val screen = state.screen) {
                     Screen.Home -> {
                         HomeScreen(
-                            pages = state.pages,
+                            documents = state.documents,
                             exportedPdfs = state.exportedPdfs,
+                            activeTab = state.homeTab,
+                            searchQuery = state.searchQuery,
                             engineMode = state.engineMode,
                             busy = state.busy,
+                            onSelectTab = { controller.setHomeTab(it) },
+                            onSearchQueryChange = { controller.setSearchQuery(it) },
                             onToggleEngine = { controller.toggleEngineMode() },
-                            onOpenCamera = { controller.openCamera() },
+                            onOpenCamera = { controller.openCamera(targetDocId = null) },
                             onLaunchMlKit = { launchMlKitScanner() },
                             onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                             onImportGallery = { galleryPicker.launch("image/*") },
-                            onOpenPage = { controller.openEditor(it) },
-                            onMovePage = { from, to -> controller.movePage(from, to) },
-                            onDeletePage = { controller.deletePage(it) },
-                            onClearAllPages = { controller.clearAllPages() },
-                            onAutoDeskewAll = { controller.autoDeskewAllPages() },
-                            onMagicColorAll = { controller.applyMagicColorAllPages() },
-                            onExportPdf = { controller.openExportDialog() },
+                            onCreateDocument = { title, openCam -> controller.createDocument(title, openCam) },
+                            onOpenDocument = { controller.openDocument(it) },
+                            onScanIntoDocument = { controller.openCamera(targetDocId = it) },
+                            onRenameDocument = { id, title -> controller.renameDocument(id, title) },
+                            onDeleteDocument = { controller.deleteDocument(it) },
+                            onExportDocument = { controller.openExportDialog(it) },
                             onOpenExportedPdf = { PdfIoManager.openPdf(this@MainActivity, it.file) },
                             onShareExportedPdf = { PdfIoManager.sharePdf(this@MainActivity, it.file) },
                             onReimportExportedPdf = { controller.reimportExportedPdf(it.file) },
+                            onRenameExportedPdf = { info, name -> controller.renameExportedPdf(info, name) },
                             onDeleteExportedPdf = { controller.deleteExportedPdf(it) }
                         )
                     }
 
-                    Screen.Camera -> {
+                    is Screen.DocumentDetail -> {
                         BackHandler { controller.navigateHome() }
+                        val doc = state.findDocument(screen.docId)
+                        if (doc == null) {
+                            LaunchedEffect(Unit) { controller.navigateHome() }
+                        } else {
+                            DocumentDetailScreen(
+                                document = doc,
+                                engineMode = state.engineMode,
+                                busy = state.busy,
+                                onBack = { controller.navigateHome() },
+                                onToggleEngine = { controller.toggleEngineMode() },
+                                onRenameDocument = { controller.renameDocument(doc.id, it) },
+                                onOpenCamera = { controller.openCamera(targetDocId = doc.id) },
+                                onLaunchMlKit = { launchMlKitScanner() },
+                                onImportGallery = { galleryPicker.launch("image/*") },
+                                onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                onAutoDeskewAll = { controller.autoDeskewAllPages(doc.id) },
+                                onMagicColorAll = { controller.applyMagicColorAllPages(doc.id) },
+                                onOpenPage = { pageId -> controller.openEditor(doc.id, pageId) },
+                                onMovePage = { from, to -> controller.movePage(doc.id, from, to) },
+                                onDeletePage = { pageId -> controller.deletePage(doc.id, pageId) },
+                                onExportPdf = { controller.openExportDialog(doc.id) }
+                            )
+                        }
+                    }
+
+                    is Screen.Camera -> {
+                        BackHandler { controller.navigateBackFromCamera(screen.targetDocId) }
+                        val targetDoc = state.findDocument(screen.targetDocId)
                         CameraScreen(
-                            pages = state.pages,
+                            pages = targetDoc?.pages.orEmpty(),
                             engineMode = state.engineMode,
+                            targetDocumentTitle = targetDoc?.title,
                             onCapture = { file, liveQuad, singlePageMode ->
-                                controller.addCameraCaptureFile(file, liveQuad, singlePageMode)
+                                controller.addCameraCaptureFile(
+                                    file, liveQuad, singlePageMode, targetDocId = screen.targetDocId
+                                )
                             },
                             onLaunchMlKit = { launchMlKitScanner() },
                             onPickGallery = { galleryPicker.launch("image/*") },
                             onDone = {
-                                if (state.pages.size == 1) {
-                                    controller.openEditor(state.pages.first().id)
+                                if (targetDoc != null) {
+                                    if (targetDoc.pages.size == 1) {
+                                        controller.openEditor(targetDoc.id, targetDoc.pages.first().id)
+                                    } else {
+                                        controller.openDocument(targetDoc.id)
+                                    }
                                 } else {
                                     controller.navigateHome()
                                 }
                             },
-                            onClose = { controller.navigateHome() },
+                            onClose = { controller.navigateBackFromCamera(screen.targetDocId) },
                             onError = { controller.showToast(it) }
                         )
                     }
@@ -154,21 +200,22 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is Screen.Editor -> {
-                        BackHandler { controller.navigateHome() }
-                        val idx = state.pages.indexOfFirst { it.id == screen.pageId }
-                        val page = state.pages.getOrNull(idx)
-                        if (page == null) {
+                        BackHandler { controller.navigateBackFromEditor() }
+                        val doc = state.findDocument(screen.docId)
+                        val idx = doc?.pages?.indexOfFirst { it.id == screen.pageId } ?: -1
+                        val page = doc?.pages?.getOrNull(idx)
+                        if (doc == null || page == null) {
                             LaunchedEffect(Unit) { controller.navigateHome() }
                         } else {
                             EditorScreen(
                                 page = page,
                                 pageIndex = idx,
-                                pageCount = state.pages.size,
+                                pageCount = doc.pages.size,
                                 preview = state.editor,
                                 engineMode = state.engineMode,
                                 openCvReady = state.openCvReady,
                                 onToggleEngine = { controller.toggleEngineMode() },
-                                onBack = { controller.navigateHome() },
+                                onBack = { controller.navigateBackFromEditor() },
                                 onPrevPage = { controller.openAdjacentPage(-1) },
                                 onNextPage = { controller.openAdjacentPage(1) },
                                 onToggleCompare = { controller.toggleCompareOriginal() },
@@ -178,6 +225,7 @@ class MainActivity : ComponentActivity() {
                                 onUpdateParams = { controller.updateEnhanceParams(it) },
                                 onResetParams = { controller.resetCurrentEnhanceParams() },
                                 onRunAutoDeskew = { controller.runAutoDeskewCurrent() },
+                                onResetRectify2D = { controller.resetRectify2D() },
                                 onSetManualDeskew = { controller.setManualDeskewAngle(it) },
                                 onRotate90 = { controller.rotate90(it) },
                                 onUpdateCropDraft = { controller.updateCropDraft(it) },
@@ -189,9 +237,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val exportDocCount = state.findDocument(state.exportDialog.targetDocId)?.pages?.size ?: 0
                 ExportPdfDialog(
                     state = state.exportDialog,
-                    pageCount = state.pages.size,
+                    pageCount = exportDocCount,
                     onDismiss = { controller.dismissExportDialog() },
                     onExport = { controller.exportPdf(it) },
                     onOpenResult = { PdfIoManager.openPdf(this@MainActivity, it.file) },

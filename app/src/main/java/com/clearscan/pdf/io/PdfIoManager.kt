@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.clearscan.pdf.engine.EngineMode
@@ -176,7 +177,8 @@ object PdfIoManager {
                         deskewAngle = page.deskewAngle,
                         enhanceParams = page.enhanceParams,
                         mode = engineMode,
-                        maxOutDim = options.quality.maxDimPx
+                        maxOutDim = options.quality.maxDimPx,
+                        rectifyQuad = page.rectifyQuad
                     )
                 } finally {
                     sourceBmp.recycle()
@@ -245,6 +247,42 @@ object PdfIoManager {
             savedToDownloads = savedToDownloads,
             createdAtMillis = outFile.lastModified()
         )
+    }
+
+    fun renameExportedPdf(context: Context, info: ExportedPdfInfo, rawNewName: String): ExportedPdfInfo? {
+        if (!info.file.exists()) return null
+        val safeBase = sanitizeFileName(rawNewName)
+        val finalName = if (safeBase.endsWith(".pdf", ignoreCase = true)) safeBase else "$safeBase.pdf"
+        if (info.file.name.equals(finalName, ignoreCase = false)) return info
+        val target = uniqueFile(exportsDir(context), finalName)
+        val moved = info.file.renameTo(target)
+        if (!moved) {
+            val copied = runCatching { info.file.copyTo(target, overwrite = true); info.file.delete() }.isSuccess
+            if (!copied) return null
+        }
+        val savedToDownloads = copyToPublicDownloads(context, target, target.name)
+        return ExportedPdfInfo(
+            file = target,
+            displayName = target.name,
+            pageCount = readPageCount(target),
+            sizeBytes = target.length(),
+            savedToDownloads = savedToDownloads,
+            createdAtMillis = target.lastModified()
+        )
+    }
+
+    fun queryDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)
+                        name?.substringBeforeLast('.')?.trim()?.takeIf { it.isNotEmpty() }
+                    } else null
+                } else null
+            }
+        }.getOrNull()
     }
 
     fun listExportedPdfs(context: Context): List<ExportedPdfInfo> {

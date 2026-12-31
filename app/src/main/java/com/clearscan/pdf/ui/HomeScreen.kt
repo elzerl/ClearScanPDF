@@ -28,33 +28,35 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -71,7 +73,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,8 +83,8 @@ import com.clearscan.pdf.R
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.io.ExportedPdfInfo
 import com.clearscan.pdf.state.BusyState
-import com.clearscan.pdf.state.ScannedPage
-import com.clearscan.pdf.state.ScannerController
+import com.clearscan.pdf.state.HomeTab
+import com.clearscan.pdf.state.ScanDocument
 import com.clearscan.pdf.ui.theme.RedDanger
 import com.clearscan.pdf.ui.theme.SlateBorder
 import com.clearscan.pdf.ui.theme.SlateInk
@@ -101,32 +102,51 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    pages: List<ScannedPage>,
+    documents: List<ScanDocument>,
     exportedPdfs: List<ExportedPdfInfo>,
+    activeTab: HomeTab,
+    searchQuery: String,
     engineMode: EngineMode,
     busy: BusyState?,
+    onSelectTab: (HomeTab) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
     onToggleEngine: () -> Unit,
     onOpenCamera: () -> Unit,
     onLaunchMlKit: () -> Unit,
     onImportPdf: () -> Unit,
     onImportGallery: () -> Unit,
-    onOpenPage: (String) -> Unit,
-    onMovePage: (Int, Int) -> Unit,
-    onDeletePage: (String) -> Unit,
-    onClearAllPages: () -> Unit,
-    onAutoDeskewAll: () -> Unit,
-    onMagicColorAll: () -> Unit,
-    onExportPdf: () -> Unit,
+    onCreateDocument: (String, Boolean) -> Unit,
+    onOpenDocument: (String) -> Unit,
+    onScanIntoDocument: (String) -> Unit,
+    onRenameDocument: (String, String) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onExportDocument: (String) -> Unit,
     onOpenExportedPdf: (ExportedPdfInfo) -> Unit,
     onShareExportedPdf: (ExportedPdfInfo) -> Unit,
     onReimportExportedPdf: (ExportedPdfInfo) -> Unit,
+    onRenameExportedPdf: (ExportedPdfInfo, String) -> Unit,
     onDeleteExportedPdf: (ExportedPdfInfo) -> Unit
 ) {
+    var showCreateDocDialog by remember { mutableStateOf(false) }
+    var renameDocTarget by remember { mutableStateOf<ScanDocument?>(null) }
+    var deleteDocTarget by remember { mutableStateOf<ScanDocument?>(null) }
+    var renamePdfTarget by remember { mutableStateOf<ExportedPdfInfo?>(null) }
+    var deletePdfTarget by remember { mutableStateOf<ExportedPdfInfo?>(null) }
+
+    val q = searchQuery.trim()
+    val filteredDocs = remember(documents, q) {
+        if (q.isEmpty()) documents
+        else documents.filter { it.title.contains(q, ignoreCase = true) || (it.lastExportedPdfName?.contains(q, ignoreCase = true) == true) }
+    }
+    val filteredPdfs = remember(exportedPdfs, q) {
+        if (q.isEmpty()) exportedPdfs
+        else exportedPdfs.filter { it.displayName.contains(q, ignoreCase = true) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = SurfaceBg,
@@ -158,7 +178,7 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.titleLarge.copy(color = Color.White)
                                 )
                                 Text(
-                                    text = "HD Raw • AI Lokal • Auto Deskew",
+                                    text = "Rata Cetak 2D • HD Raw • AI Lokal",
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         color = Color.White.copy(alpha = 0.85f)
                                     )
@@ -184,117 +204,152 @@ fun HomeScreen(
                         }
                     }
                 )
-            },
-            floatingActionButton = {
-                if (pages.isNotEmpty()) {
-                    ExtendedFloatingActionButton(
-                        onClick = onExportPdf,
-                        containerColor = TealPrimary,
-                        contentColor = Color.White,
-                        icon = {
-                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null)
-                        },
-                        text = {
-                            Text(
-                                text = "Ekspor PDF (${pages.size} Hal)",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    )
-                }
             }
         ) { innerPadding ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Hero quick-action panel
                 item {
                     HeroActionCard(
                         onOpenCamera = onOpenCamera,
                         onLaunchMlKit = onLaunchMlKit,
                         onImportPdf = onImportPdf,
-                        onImportGallery = onImportGallery
+                        onImportGallery = onImportGallery,
+                        onNewDocument = { showCreateDocDialog = true }
                     )
                 }
 
-                // Active workspace
-                if (pages.isNotEmpty()) {
-                    item {
-                        WorkspaceHeader(
-                            count = pages.size,
-                            onAutoDeskewAll = onAutoDeskewAll,
-                            onMagicColorAll = onMagicColorAll,
-                            onClearAllPages = onClearAllPages
-                        )
-                    }
+                // Search bar + 2-tab manager
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = SurfaceWhite,
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                placeholder = { Text("Cari nama dokumen atau PDF...", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = SlateSubtle, modifier = Modifier.size(20.dp))
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { onSearchQueryChange("") }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Hapus pencarian", tint = SlateSubtle, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
 
-                    // 2-column grid rows inside LazyColumn
-                    val rows = pages.chunked(2)
-                    items(rows.size) { rowIndex ->
-                        val rowItems = rows[rowIndex]
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            rowItems.forEachIndexed { colIndex, page ->
-                                val globalIdx = rowIndex * 2 + colIndex
-                                ScannedPageCard(
-                                    page = page,
-                                    pageNumber = globalIdx + 1,
-                                    canMoveLeft = globalIdx > 0,
-                                    canMoveRight = globalIdx < pages.lastIndex,
-                                    onClick = { onOpenPage(page.id) },
-                                    onMoveLeft = { onMovePage(globalIdx, globalIdx - 1) },
-                                    onMoveRight = { onMovePage(globalIdx, globalIdx + 1) },
-                                    onDelete = { onDeletePage(page.id) },
-                                    modifier = Modifier.weight(1f)
+                            TabRow(
+                                selectedTabIndex = activeTab.ordinal,
+                                containerColor = SurfaceWhite,
+                                contentColor = TealPrimary,
+                                indicator = { positions ->
+                                    TabRowDefaults.SecondaryIndicator(
+                                        modifier = Modifier.tabIndicatorOffset(positions[activeTab.ordinal]),
+                                        color = TealPrimary
+                                    )
+                                }
+                            ) {
+                                Tab(
+                                    selected = activeTab == HomeTab.DOCUMENTS,
+                                    onClick = { onSelectTab(HomeTab.DOCUMENTS) },
+                                    text = {
+                                        Text(
+                                            text = "Dokumen Scan (${documents.size})",
+                                            fontWeight = if (activeTab == HomeTab.DOCUMENTS) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                                Tab(
+                                    selected = activeTab == HomeTab.PDF_FILES,
+                                    onClick = { onSelectTab(HomeTab.PDF_FILES) },
+                                    text = {
+                                        Text(
+                                            text = "File PDF (${exportedPdfs.size})",
+                                            fontWeight = if (activeTab == HomeTab.PDF_FILES) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
                                 )
                             }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
                         }
-                    }
-                } else {
-                    item {
-                        EmptyWorkspaceCard(onOpenCamera = onOpenCamera, onImportPdf = onImportPdf)
                     }
                 }
 
-                // Exported PDF history section
-                if (exportedPdfs.isNotEmpty()) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Description,
-                                contentDescription = null,
-                                tint = TealPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Riwayat PDF Tersimpan (${exportedPdfs.size})",
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                when (activeTab) {
+                    HomeTab.DOCUMENTS -> {
+                        if (filteredDocs.isEmpty()) {
+                            item {
+                                EmptyListCard(
+                                    title = if (q.isNotEmpty()) "Dokumen tidak ditemukan" else "Belum Ada Dokumen Scan",
+                                    desc = if (q.isNotEmpty()) {
+                                        "Tidak ada dokumen scan yang cocok dengan \"$q\"."
+                                    } else {
+                                        "Ketuk \"Scan Kamera HD\" atau \"+ Dokumen Baru\" untuk mulai memisahkan berkas berdasarkan nama file dan jumlah lembar."
+                                    },
+                                    primaryLabel = if (q.isNotEmpty()) "Reset Pencarian" else "+ Dokumen Baru",
+                                    onPrimary = {
+                                        if (q.isNotEmpty()) onSearchQueryChange("") else showCreateDocDialog = true
+                                    }
+                                )
+                            }
+                        } else {
+                            items(filteredDocs, key = { it.id }) { doc ->
+                                ScanDocumentCard(
+                                    doc = doc,
+                                    onOpen = { onOpenDocument(doc.id) },
+                                    onScanMore = { onScanIntoDocument(doc.id) },
+                                    onExport = { onExportDocument(doc.id) },
+                                    onRename = { renameDocTarget = doc },
+                                    onDelete = { deleteDocTarget = doc }
+                                )
+                            }
                         }
                     }
-                    items(exportedPdfs, key = { it.file.absolutePath }) { pdf ->
-                        ExportedPdfCard(
-                            info = pdf,
-                            onOpen = { onOpenExportedPdf(pdf) },
-                            onShare = { onShareExportedPdf(pdf) },
-                            onReimport = { onReimportExportedPdf(pdf) },
-                            onDelete = { onDeleteExportedPdf(pdf) }
-                        )
+
+                    HomeTab.PDF_FILES -> {
+                        if (filteredPdfs.isEmpty()) {
+                            item {
+                                EmptyListCard(
+                                    title = if (q.isNotEmpty()) "File PDF tidak ditemukan" else "Belum Ada File PDF Tersimpan",
+                                    desc = if (q.isNotEmpty()) {
+                                        "Tidak ada file PDF yang cocok dengan \"$q\"."
+                                    } else {
+                                        "Buka salah satu Dokumen Scan lalu ketuk \"Ekspor PDF\" agar file PDF tersimpan rapi di daftar ini dan folder Downloads/ClearScanPDF."
+                                    },
+                                    primaryLabel = if (q.isNotEmpty()) "Reset Pencarian" else "Lihat Dokumen Scan",
+                                    onPrimary = {
+                                        if (q.isNotEmpty()) onSearchQueryChange("") else onSelectTab(HomeTab.DOCUMENTS)
+                                    }
+                                )
+                            }
+                        } else {
+                            items(filteredPdfs, key = { it.file.absolutePath }) { pdf ->
+                                ExportedPdfCard(
+                                    info = pdf,
+                                    onOpen = { onOpenExportedPdf(pdf) },
+                                    onShare = { onShareExportedPdf(pdf) },
+                                    onReimport = { onReimportExportedPdf(pdf) },
+                                    onRename = { renamePdfTarget = pdf },
+                                    onDelete = { deletePdfTarget = pdf }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -347,6 +402,174 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showCreateDocDialog) {
+        val suggested = remember {
+            val stamp = SimpleDateFormat("dd MMM HH.mm", Locale("id", "ID")).format(Date())
+            "Dokumen $stamp"
+        }
+        var title by remember { mutableStateOf(suggested) }
+        AlertDialog(
+            onDismissRequest = { showCreateDocDialog = false },
+            containerColor = SurfaceWhite,
+            title = { Text("Dokumen Scan Baru") },
+            text = {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Nama Dokumen") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        showCreateDocDialog = false
+                        onCreateDocument(title, false)
+                    }) {
+                        Text("Simpan", color = TealDark)
+                    }
+                    Button(
+                        onClick = {
+                            showCreateDocDialog = false
+                            onCreateDocument(title, true)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
+                    ) {
+                        Text("Scan Sekarang")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDocDialog = false }) {
+                    Text("Batal", color = SlateSubtle)
+                }
+            }
+        )
+    }
+
+    renameDocTarget?.let { target ->
+        RenameTextDialog(
+            title = "Ganti Nama Dokumen",
+            label = "Nama Dokumen",
+            initialValue = target.title,
+            onDismiss = { renameDocTarget = null },
+            onConfirm = { newName ->
+                renameDocTarget = null
+                onRenameDocument(target.id, newName)
+            }
+        )
+    }
+
+    deleteDocTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteDocTarget = null },
+            containerColor = SurfaceWhite,
+            title = { Text("Hapus Dokumen?") },
+            text = {
+                Text("Dokumen \"${target.title}\" beserta ${target.pages.size} lembar pindaian di dalamnya akan dihapus.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteDocTarget = null
+                        onDeleteDocument(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RedDanger)
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteDocTarget = null }) {
+                    Text("Batal", color = SlateSubtle)
+                }
+            }
+        )
+    }
+
+    renamePdfTarget?.let { target ->
+        RenameTextDialog(
+            title = "Ganti Nama File PDF",
+            label = "Nama File (tanpa .pdf)",
+            initialValue = target.file.nameWithoutExtension,
+            suffix = ".pdf",
+            onDismiss = { renamePdfTarget = null },
+            onConfirm = { newName ->
+                renamePdfTarget = null
+                onRenameExportedPdf(target, newName)
+            }
+        )
+    }
+
+    deletePdfTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletePdfTarget = null },
+            containerColor = SurfaceWhite,
+            title = { Text("Hapus File PDF?") },
+            text = {
+                Text("File \"${target.displayName}\" akan dihapus dari riwayat aplikasi.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deletePdfTarget = null
+                        onDeleteExportedPdf(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RedDanger)
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletePdfTarget = null }) {
+                    Text("Batal", color = SlateSubtle)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun RenameTextDialog(
+    title: String,
+    label: String,
+    initialValue: String,
+    suffix: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var text by remember(initialValue) { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceWhite,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text(label) },
+                suffix = suffix?.let { s -> { Text(s, color = SlateSubtle) } },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(text) },
+                enabled = text.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
+            ) {
+                Text("Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = SlateSubtle)
+            }
+        }
+    )
 }
 
 @Composable
@@ -354,7 +577,8 @@ private fun HeroActionCard(
     onOpenCamera: () -> Unit,
     onLaunchMlKit: () -> Unit,
     onImportPdf: () -> Unit,
-    onImportGallery: () -> Unit
+    onImportGallery: () -> Unit,
+    onNewDocument: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -370,62 +594,79 @@ private fun HeroActionCard(
                         colors = listOf(Color(0xFFF0FDFA), SurfaceWhite)
                     )
                 )
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Button(
                 onClick = onOpenCamera,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .height(50.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TealPrimary,
                     contentColor = Color.White
                 )
             ) {
-                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(10.dp))
+                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(21.dp))
+                Spacer(Modifier.width(9.dp))
                 Text(
                     text = "Scan Kamera HD",
                     style = MaterialTheme.typography.titleMedium.copy(color = Color.White)
                 )
             }
 
-            FilledTonalButton(
-                onClick = onLaunchMlKit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = TealContainer,
-                    contentColor = TealOnContainer
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Scan AI Lokal (ML Kit)",
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                FilledTonalButton(
+                    onClick = onLaunchMlKit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = TealContainer,
+                        contentColor = TealOnContainer
+                    )
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("AI Lokal", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onNewDocument,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.4f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TealDark)
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Dokumen Baru", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = onImportPdf,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
+                        .height(42.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, SlateBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateInk)
                 ) {
-                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Impor PDF", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
@@ -434,12 +675,12 @@ private fun HeroActionCard(
                     onClick = onImportGallery,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
+                        .height(42.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, SlateBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateInk)
                 ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Galeri", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
@@ -449,231 +690,154 @@ private fun HeroActionCard(
 }
 
 @Composable
-private fun WorkspaceHeader(
-    count: Int,
-    onAutoDeskewAll: () -> Unit,
-    onMagicColorAll: () -> Unit,
-    onClearAllPages: () -> Unit
+private fun ScanDocumentCard(
+    doc: ScanDocument,
+    onOpen: () -> Unit,
+    onScanMore: () -> Unit,
+    onExport: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Halaman Dokumen ($count)",
-                style = MaterialTheme.typography.titleMedium
-            )
-            TextButton(onClick = onClearAllPages) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
-                    tint = RedDanger,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text("Hapus Semua", color = RedDanger, style = MaterialTheme.typography.labelMedium)
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BatchChip(
-                icon = Icons.Rounded.Straighten,
-                label = "Auto Deskew Semua",
-                onClick = onAutoDeskewAll
-            )
-            BatchChip(
-                icon = Icons.Rounded.AutoFixHigh,
-                label = "Magic Color Semua",
-                onClick = onMagicColorAll
-            )
-        }
-    }
-}
-
-@Composable
-private fun BatchChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = SurfaceWhite,
-        border = BorderStroke(1.dp, TealPrimary.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(16.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(color = TealDark)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ScannedPageCard(
-    page: ScannedPage,
-    pageNumber: Int,
-    canMoveLeft: Boolean,
-    canMoveRight: Boolean,
-    onClick: () -> Unit,
-    onMoveLeft: () -> Unit,
-    onMoveRight: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var thumb by remember(page.thumbnailPath, page.revision) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(page.thumbnailPath, page.revision) {
+    val coverPath = doc.pages.firstOrNull()?.thumbnailPath
+    val lastRev = doc.pages.firstOrNull()?.revision ?: 0
+    var thumb by remember(coverPath, lastRev) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(coverPath, lastRev) {
         thumb = withContext(Dispatchers.IO) {
-            val f = File(page.thumbnailPath)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+            if (!coverPath.isNullOrEmpty()) {
+                val f = File(coverPath)
+                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+            } else null
         }
     }
 
-    Card(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+    val dateStr = remember(doc.updatedAtMillis) {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date(doc.updatedAtMillis))
+    }
+
+    Surface(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        color = SurfaceWhite,
         border = BorderStroke(1.dp, SlateBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpen)
     ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.75f)
-                    .background(SurfaceMuted)
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (thumb != null) {
-                    Image(
-                        bitmap = thumb!!.asImageBitmap(),
-                        contentDescription = "Halaman $pageNumber",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = TealPrimary
+                Box(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .height(74.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceMuted),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb!!.asImageBitmap(),
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = SlateSubtle,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
-
-                // Page number badge
-                Surface(
-                    shape = CircleShape,
-                    color = SlateInk.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .align(Alignment.TopStart)
-                ) {
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "$pageNumber",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                // Deskew badge if rotated
-                if (abs(page.deskewAngle) >= 0.1f) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = TealPrimary.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .align(Alignment.TopEnd)
-                    ) {
-                        Text(
-                            text = ScannerController.formatAngle(page.deskewAngle),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+                    Text(
+                        text = "${doc.pages.size} lembar • $dateStr",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (!doc.lastExportedPdfName.isNullOrEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = TealContainer
+                        ) {
+                            Text(
+                                text = "PDF: ${doc.lastExportedPdfName}",
+                                style = MaterialTheme.typography.labelSmall.copy(color = TealOnContainer),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
-
-                // Preset pill bottom left
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .align(Alignment.BottomStart)
-                ) {
-                    Text(
-                        text = page.enhanceParams.preset.label,
-                        color = TealDark,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = onRename, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Ganti nama dokumen",
+                            tint = TealPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Hapus dokumen",
+                            tint = SlateSubtle,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            // Quick card actions row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row {
-                    IconButton(
-                        onClick = onMoveLeft,
-                        enabled = canMoveLeft,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronLeft,
-                            contentDescription = "Geser kiri",
-                            modifier = Modifier.size(18.dp),
-                            tint = if (canMoveLeft) SlateInk else SlateBorder
-                        )
-                    }
-                    IconButton(
-                        onClick = onMoveRight,
-                        enabled = canMoveRight,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Geser kanan",
-                            modifier = Modifier.size(18.dp),
-                            tint = if (canMoveRight) SlateInk else SlateBorder
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Hapus halaman",
-                        modifier = Modifier.size(18.dp),
-                        tint = RedDanger.copy(alpha = 0.85f)
+                FilledTonalButton(
+                    onClick = onOpen,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = TealContainer,
+                        contentColor = TealOnContainer
                     )
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Buka", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onScanMore,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp),
+                    border = BorderStroke(1.dp, SlateBorder)
+                ) {
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("+ Scan", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onExport,
+                    enabled = doc.pages.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp),
+                    border = BorderStroke(1.dp, SlateBorder)
+                ) {
+                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Ekspor", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -681,9 +845,11 @@ private fun ScannedPageCard(
 }
 
 @Composable
-private fun EmptyWorkspaceCard(
-    onOpenCamera: () -> Unit,
-    onImportPdf: () -> Unit
+private fun EmptyListCard(
+    title: String,
+    desc: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -694,101 +860,31 @@ private fun EmptyWorkspaceCard(
         Column(
             modifier = Modifier.padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Surface(
                 shape = CircleShape,
                 color = TealContainer,
-                modifier = Modifier.size(64.dp)
+                modifier = Modifier.size(56.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = Icons.Rounded.Description,
                         contentDescription = null,
                         tint = TealPrimary,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "Ubah Kertas Kuning Jadi Putih Bersih",
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Scan dari kamera, pilih foto galeri, atau impor file PDF lama untuk langsung diputihkan dan diluruskan otomatis.",
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Text(text = title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            Text(text = desc, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            Button(
+                onClick = onPrimary,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
             ) {
-                FeatureHintRow(
-                    icon = Icons.Rounded.AutoFixHigh,
-                    title = "Magic Color (Ala CamScanner)",
-                    desc = "Atur pemutih kertas, kecerahan, kontras, ketajaman tinta & warna stempel."
-                )
-                FeatureHintRow(
-                    icon = Icons.Rounded.Straighten,
-                    title = "Auto Deskew Presisi",
-                    desc = "Luruskan dokumen miring otomatis atau geser sudut halus secara manual."
-                )
-                FeatureHintRow(
-                    icon = Icons.Rounded.Crop,
-                    title = "Potong Perspektif 4 Sudut",
-                    desc = "Deteksi tepi kertas otomatis dan rapikan sudut foto dokumen."
-                )
+                Text(primaryLabel)
             }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedButton(
-                    onClick = onImportPdf,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Pilih PDF")
-                }
-                Button(
-                    onClick = onOpenCamera,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
-                ) {
-                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Mulai Scan")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FeatureHintRow(icon: ImageVector, title: String, desc: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceMuted.copy(alpha = 0.7f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Icon(icon, contentDescription = null, tint = TealPrimary, modifier = Modifier.size(20.dp))
-        Column {
-            Text(title, style = MaterialTheme.typography.labelMedium.copy(color = SlateInk, fontWeight = FontWeight.SemiBold))
-            Text(desc, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -799,6 +895,7 @@ private fun ExportedPdfCard(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onReimport: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dateStr = remember(info.createdAtMillis) {
@@ -836,7 +933,7 @@ private fun ExportedPdfCard(
                     Text(
                         text = info.displayName,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -844,13 +941,23 @@ private fun ExportedPdfCard(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Hapus PDF",
-                        tint = SlateSubtle,
-                        modifier = Modifier.size(19.dp)
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = onRename, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Ganti nama PDF",
+                            tint = TealPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Hapus PDF",
+                            tint = SlateSubtle,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
             }
 
@@ -887,7 +994,7 @@ private fun ExportedPdfCard(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     border = BorderStroke(1.dp, SlateBorder)
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Edit Ulang", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }

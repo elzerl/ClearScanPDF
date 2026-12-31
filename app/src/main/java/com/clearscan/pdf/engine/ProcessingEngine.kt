@@ -38,32 +38,23 @@ object ProcessingEngine {
         cropQuad: CropQuad,
         deskewAngle: Float,
         mode: EngineMode = EngineMode.OPENCV_AI_HD,
-        maxOutDim: Int = 0
+        maxOutDim: Int = 0,
+        rectifyQuad: CropQuad? = null
     ): Bitmap {
         val rotated = rotate90Bitmap(source, rotation90)
         val shouldRecycleRotated = rotated !== source
 
         return try {
             if (mode == EngineMode.OPENCV_AI_HD && OpenCvEngine.ensureInitialized()) {
-                val warped = OpenCvEngine.warpPerspectiveCubic(rotated, cropQuad, maxOutDim)
-                if (warped != null) {
-                    return if (abs(deskewAngle) >= 0.1f) {
-                        val deskewed = OpenCvEngine.rotateDeskewCubic(warped, deskewAngle)
-                        if (deskewed != null && deskewed !== warped) {
-                            warped.recycle()
-                            deskewed
-                        } else {
-                            warped
-                        }
-                    } else {
-                        warped
-                    }
-                }
+                val warped = OpenCvEngine.warpCompositeCubic(
+                    rotated, cropQuad, rectifyQuad, deskewAngle, maxOutDim
+                )
+                if (warped != null) return warped
             }
 
             // Pure-Kotlin fallback
             val srcBuf = rotated.toImageBuffer()
-            val geom = DocumentPipeline.processGeometry(srcBuf, 0, cropQuad, deskewAngle)
+            val geom = DocumentPipeline.processGeometry(srcBuf, 0, cropQuad, deskewAngle, rectifyQuad)
             val scaled = if (maxOutDim > 0 && max(geom.width, geom.height) > maxOutDim) {
                 ImageOps.downsample(geom, maxOutDim)
             } else {
@@ -95,9 +86,10 @@ object ProcessingEngine {
         deskewAngle: Float,
         enhanceParams: EnhanceParams,
         mode: EngineMode = EngineMode.OPENCV_AI_HD,
-        maxOutDim: Int = 0
+        maxOutDim: Int = 0,
+        rectifyQuad: CropQuad? = null
     ): Bitmap {
-        val geom = processGeometry(source, rotation90, cropQuad, deskewAngle, mode, maxOutDim)
+        val geom = processGeometry(source, rotation90, cropQuad, deskewAngle, mode, maxOutDim, rectifyQuad)
         return try {
             enhance(geom, enhanceParams, mode)
         } finally {
@@ -108,6 +100,11 @@ object ProcessingEngine {
     fun detectSkewAngle(croppedBitmap: Bitmap): DeskewResult {
         val buf = croppedBitmap.toImageBuffer()
         return AutoDeskewer.detectSkewAngle(buf)
+    }
+
+    fun analyzeRectification(croppedBitmap: Bitmap): RectificationResult {
+        val buf = croppedBitmap.toImageBuffer()
+        return TextGridRectifier.analyze(buf)
     }
 
     /**

@@ -1,0 +1,953 @@
+package com.clearscan.pdf.engine
+
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.atan
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Result of analyzing a post-crop document image for start-to-end character baselines,
+ * left/right text margins, and table column/row geometry.
+ */
+data class RectificationResult(
+    /** CW-positive rigid rotation angle in degrees (used when [rectifyQuad] is null). */
+    val deskewAngleDeg: Float,
+    /**
+     * Unclamped normalized quad in post-crop coordinates mapping distorted content
+     * directly to an upright, orthogonal, print-flat rectangle (may lie slightly outside 0..1).
+     */
+    val rectifyQuad: CropQuad?,
+    val textLineCount: Int,
+    val verticalGuideCount: Int,
+    val confidence: Float,
+    val summary: String
+)
+
+/**
+ * Print-ready 2D document rectifier ("Rata Cetak Otomatis").
+ *
+ * Combines:
+ * 1. Shadow/yellow-invariant ink extraction (local background subtraction).
+ * 2. Long vertical/horizontal table border detection (run-length + thinness filter).
+ * 3. Character-level start-to-end text-line baseline tracking with Huber IRLS (ignores descenders).
+ * 4. First-letter & last-letter margin RANSAC for plain-text paragraphs without table borders.
+ * 5. 2D slope-field fitting (keystone + shear) producing either a precise rigid rotation
+ *    or an unclamped zero-clipping homography quad.
+ */
+object TextGridRectifier {
+
+    private const val MAX_DIM = 720
+    private const val MIN_INK_PIXELS = 80
+
+    private data class SlopeObs(val pos: Double, val slope: Double, val weight: Double)
+
+    private class Glyph(
+        var minX: Int,
+        var maxX: Int,
+        var minY: Int,
+        var maxY: Int,
+        var area: Int
+    ) {
+        val cx: Float get() = (minX + maxX) * 0.5f
+        val cy: Float get() = (minY + maxY) * 0.5f
+        val w: Int get() = maxX - minX + 1
+        val h: Int get() = maxY - minY + 1
+    }
+
+    private class TextLine(
+        val glyphs: MutableList<Glyph>,
+        var lastX: Float,
+        var lastBaseY: Float,
+        var estSlope: Float = 0f
+    )
+
+    fun analyze(src: ImageBuffer): RectificationResult {
+        val small = ImageOps.downsample(src, MAX_DIM)
+        val w = small.width
+        val h = small.height
+        if (w < 60 || h < 60) {
+            return RectificationResult(0f, null, 0, 0, 0f, "Ukuran terlalu kecil")
+        }
+
+        val n = w * h
+        val gray = FloatArray(n) { ImageOps.luminance(small.pixels[it]) }
+        val bg = estimateGrayBackground(gray, w, h)
+
+        val diff = FloatArray(n)
+        var sum = 0.0
+        var sumSq = 0.0
+        for (i in 0 until n) {
+            val d = (bg[i] - gray[i]).coerceAtLeast(0f)
+            diff[i] = d
+            sum += d
+            sumSq += d * d
+        }
+        val mean = (sum / n).toFloat()
+        val variance = (sumSq / n - mean * mean).toFloat().coerceAtLeast(0f)
+        val threshold = max(18f, mean + 1.15f * sqrt(variance))
+
+        val ink = BooleanArray(n)
+        var inkCount = 0
+        for (i in 0 until n) {
+            if (diff[i] >= threshold) {
+                ink[i] = true
+                inkCount++
+            }
+        }
+        if (inkCount < MIN_INK_PIXELS) {
+            return RectificationResult(0f, null, 0, 0, 0f, "Halaman kosong")
+        }
+
+        // Step 3: Separate vertical & horizontal thin table borders from character glyphs
+        val vEdge = BooleanArray(n)
+        val hEdge = BooleanArray(n)
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val idx = row + x
+                if (!ink[idx]) continue
+
+                // Vertical run allowing +/-1px horizontal drift
+                var vRun = 1
+                for (dy in 1..6) {
+                    val ny = y + dy
+                    if (ny >= h) break
+                    val nr = ny * w
+                    if (ink[nr + x] || ink[nr + x - 1] || ink[nr + x + 1]) vRun++ else break
+                }
+                for (dy in 1..6) {
+                    val ny = y - dy
+                    if (ny < 0) break
+                    val nr = ny * w
+                    if (ink[nr + x] || ink[nr + x - 1] || ink[nr + x + 1]) vRun++ else break
+                }
+                var hThick = 1
+                for (dx in 1..4) {
+                    if (x + dx < w && ink[row + x + dx]) hThick++ else break
+                }
+                for (dx in 1..4) {
+                    if (x - dx >= 0 && ink[row + x - dx]) hThick++ else break
+                }
+                if (vRun >= 11 && hThick <= 4) vEdge[idx] = true
+
+                // Horizontal run allowing +/-1px vertical drift
+                var hRun = 1
+                for (dx in 1..8) {
+                    val nx = x + dx
+                    if (nx >= w) break
+                    if (ink[row + nx] || ink[row - w + nx] || ink[row + w + nx]) hRun++ else break
+                }
+                for (dx in 1..8) {
+                    val nx = x - dx
+                    if (nx < 0) break
+                    if (ink[row + nx] || ink[row - w + nx] || ink[row + w + nx]) hRun++ else break
+                }
+                var vThick = 1
+                for (dy in 1..4) {
+                    if (y + dy < h && ink[(y + dy) * w + x]) vThick++ else break
+                }
+                for (dy in 1..4) {
+                    if (y - dy >= 0 && ink[(y - dy) * w + x]) vThick++ else break
+                }
+                if (hRun >= 14 && vThick <= 4) hEdge[idx] = true
+            }
+        }
+
+        val vertObs = ArrayList<SlopeObs>()
+        val horizObs = ArrayList<SlopeObs>()
+        val queue = IntArray(n)
+        val visited = BooleanArray(n)
+
+        // Vertical table rules: fit x = k*y + c
+        val minVertLen = max(28, (h * 0.10f).toInt())
+        for (i in 0 until n) {
+            if (!vEdge[i] || visited[i]) continue
+            var head = 0
+            var tail = 0
+            visited[i] = true
+            queue[tail++] = i
+            var minY = h
+            var maxY = 0
+            var sx = 0.0
+            var sy = 0.0
+            var syy = 0.0
+            var sxy = 0.0
+            while (head < tail) {
+                val cur = queue[head++]
+                val cx = cur % w
+                val cy = cur / w
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                sx += cx
+                sy += cy
+                syy += cy.toDouble() * cy
+                sxy += cx.toDouble() * cy
+                val y0 = max(0, cy - 2)
+                val y1 = min(h - 1, cy + 2)
+                val x0 = max(0, cx - 2)
+                val x1 = min(w - 1, cx + 2)
+                for (ny in y0..y1) {
+                    val nr = ny * w
+                    for (nx in x0..x1) {
+                        val nb = nr + nx
+                        if (vEdge[nb] && !visited[nb]) {
+                            visited[nb] = true
+                            queue[tail++] = nb
+                        }
+                    }
+                }
+            }
+            val spanY = maxY - minY + 1
+            if (spanY >= minVertLen && tail >= minVertLen) {
+                val mx = sx / tail
+                val my = sy / tail
+                val vyy = syy - tail * my * my
+                val vxy = sxy - tail * mx * my
+                if (vyy > 10.0) {
+                    val slope = vxy / vyy
+                    if (abs(slope) < 0.32) {
+                        var errSq = 0.0
+                        for (k in 0 until tail) {
+                            val cx = queue[k] % w
+                            val cy = queue[k] / w
+                            val err = cx - (mx + slope * (cy - my))
+                            errSq += err * err
+                        }
+                        if (sqrt(errSq / tail) < 3.5) {
+                            vertObs.add(SlopeObs(mx, slope, spanY.toDouble()))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Horizontal table rules: fit y = m*x + b
+        visited.fill(false)
+        val minHorizLen = max(28, (w * 0.12f).toInt())
+        for (i in 0 until n) {
+            if (!hEdge[i] || visited[i]) continue
+            var head = 0
+            var tail = 0
+            visited[i] = true
+            queue[tail++] = i
+            var minX = w
+            var maxX = 0
+            var sx = 0.0
+            var sy = 0.0
+            var sxx = 0.0
+            var sxy = 0.0
+            while (head < tail) {
+                val cur = queue[head++]
+                val cx = cur % w
+                val cy = cur / w
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                sx += cx
+                sy += cy
+                sxx += cx.toDouble() * cx
+                sxy += cx.toDouble() * cy
+                val y0 = max(0, cy - 2)
+                val y1 = min(h - 1, cy + 2)
+                val x0 = max(0, cx - 2)
+                val x1 = min(w - 1, cx + 2)
+                for (ny in y0..y1) {
+                    val nr = ny * w
+                    for (nx in x0..x1) {
+                        val nb = nr + nx
+                        if (hEdge[nb] && !visited[nb]) {
+                            visited[nb] = true
+                            queue[tail++] = nb
+                        }
+                    }
+                }
+            }
+            val spanX = maxX - minX + 1
+            if (spanX >= minHorizLen && tail >= minHorizLen) {
+                val mx = sx / tail
+                val my = sy / tail
+                val vxx = sxx - tail * mx * mx
+                val vxy = sxy - tail * mx * my
+                if (vxx > 10.0) {
+                    val slope = vxy / vxx
+                    if (abs(slope) < 0.32) {
+                        var errSq = 0.0
+                        for (k in 0 until tail) {
+                            val cx = queue[k] % w
+                            val cy = queue[k] / w
+                            val err = cy - (my + slope * (cx - mx))
+                            errSq += err * err
+                        }
+                        if (sqrt(errSq / tail) < 3.5) {
+                            horizObs.add(SlopeObs(my, slope, spanX.toDouble()))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 4: Character-level start-to-end text-line baselines on non-border ink
+        val textOnly = BooleanArray(n) { ink[it] && !vEdge[it] && !hEdge[it] }
+        visited.fill(false)
+        val glyphs = ArrayList<Glyph>()
+        val maxGlyphH = (h * 0.07f).toInt().coerceAtLeast(8)
+        val maxGlyphW = (w * 0.14f).toInt().coerceAtLeast(8)
+        for (i in 0 until n) {
+            if (!textOnly[i] || visited[i]) continue
+            var head = 0
+            var tail = 0
+            visited[i] = true
+            queue[tail++] = i
+            var minX = w
+            var maxX = 0
+            var minY = h
+            var maxY = 0
+            while (head < tail) {
+                val cur = queue[head++]
+                val cx = cur % w
+                val cy = cur / w
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                val y0 = max(0, cy - 1)
+                val y1 = min(h - 1, cy + 1)
+                val x0 = max(0, cx - 1)
+                val x1 = min(w - 1, cx + 1)
+                for (ny in y0..y1) {
+                    val nr = ny * w
+                    for (nx in x0..x1) {
+                        val nb = nr + nx
+                        if (textOnly[nb] && !visited[nb]) {
+                            visited[nb] = true
+                            queue[tail++] = nb
+                        }
+                    }
+                }
+            }
+            val gh = maxY - minY + 1
+            val gw = maxX - minX + 1
+            if (gh in 3..maxGlyphH && gw in 2..maxGlyphW && tail >= 5) {
+                glyphs.add(Glyph(minX, maxX, minY, maxY, tail))
+            }
+        }
+
+        var textLineCount = 0
+        val lineStarts = ArrayList<Pair<Double, Double>>() // (y, x)
+        val lineEnds = ArrayList<Pair<Double, Double>>()   // (y, x)
+
+        if (glyphs.size >= 8) {
+            val heights = glyphs.map { it.h }.sorted()
+            val medH = heights[heights.size / 2].toFloat().coerceIn(5f, 28f)
+            val filtered = glyphs
+                .filter { it.h >= medH * 0.45f && it.h <= medH * 2.2f }
+                .sortedBy { it.minX }
+
+            val activeLines = ArrayList<TextLine>()
+            for (gl in filtered) {
+                var bestLine: TextLine? = null
+                var bestScore = Double.MAX_VALUE
+                val gx = gl.cx
+                val gy = gl.maxY.toFloat()
+                for (ln in activeLines) {
+                    val dx = gx - ln.lastX
+                    if (dx < -medH * 0.3f || dx > medH * 4.5f) continue
+                    val predY = ln.lastBaseY + ln.estSlope * dx
+                    val dy = abs(gy - predY)
+                    if (dy <= medH * 0.70f) {
+                        val score = dy * 2.0 + dx * 0.15
+                        if (score < bestScore) {
+                            bestScore = score
+                            bestLine = ln
+                        }
+                    }
+                }
+                if (bestLine == null) {
+                    activeLines.add(TextLine(mutableListOf(gl), gx, gy))
+                } else {
+                    bestLine.glyphs.add(gl)
+                    if (bestLine.glyphs.size >= 3) {
+                        val first = bestLine.glyphs.first()
+                        val span = gx - first.cx
+                        if (span > medH * 2f) {
+                            val s = (gy - first.maxY) / span
+                            if (abs(s) < 0.32f) {
+                                bestLine.estSlope = bestLine.estSlope * 0.6f + s * 0.4f
+                            }
+                        }
+                    }
+                    bestLine.lastX = gx
+                    bestLine.lastBaseY = gy
+                }
+            }
+
+            val minLineSpan = max(42, (w * 0.14f).toInt()).toDouble()
+            for (ln in activeLines) {
+                if (ln.glyphs.size < 5) continue
+                val first = ln.glyphs.first()
+                val last = ln.glyphs.last()
+                val spanX = (last.maxX - first.minX).toDouble()
+                if (spanX < minLineSpan) continue
+
+                val gCount = ln.glyphs.size
+                val xs = DoubleArray(gCount) { ln.glyphs[it].cx.toDouble() }
+                val ys = DoubleArray(gCount) { ln.glyphs[it].maxY.toDouble() }
+                val fit = fitHuberLine(xs, ys, gCount, delta = 1.5, iterations = 5) ?: continue
+                val m = fit.first
+                val b = fit.second
+                if (abs(m) >= 0.32) continue
+
+                // Reject noisy lines with large baseline residual
+                var errSq = 0.0
+                var inliers = 0
+                val maxErr = (medH * 0.65f).toDouble()
+                for (k in 0 until gCount) {
+                    val r = abs(ys[k] - (m * xs[k] + b))
+                    if (r <= maxErr) {
+                        errSq += r * r
+                        inliers++
+                    }
+                }
+                if (inliers < 4 || sqrt(errSq / inliers) >= medH * 0.45) continue
+
+                val yCenter = m * (first.minX + spanX * 0.5) + b
+                horizObs.add(SlopeObs(yCenter, m, spanX * 1.4))
+                textLineCount++
+                lineStarts.add(first.cy.toDouble() to first.minX.toDouble())
+                lineEnds.add(last.cy.toDouble() to last.maxX.toDouble())
+            }
+        }
+
+        // Step 5: First-letter & last-letter margin RANSAC (handles plain paragraphs without table lines)
+        fitMarginRansac(lineStarts, h)?.let { (meanX, k, spanY) ->
+            vertObs.add(SlopeObs(meanX, k, spanY * 0.9))
+        }
+        fitMarginRansac(lineEnds, h)?.let { (meanX, k, spanY) ->
+            vertObs.add(SlopeObs(meanX, k, spanY * 0.8))
+        }
+
+        // Step 6: Fit 2D slope fields and choose rigid rotation vs 2D print-flat homography
+        if (horizObs.size < 2) {
+            val dr = AutoDeskewer.detectSkewAngle(src)
+            val summary = if (abs(dr.angleDegrees) < 0.15f) {
+                "Sudah lurus"
+            } else {
+                "Proyeksi • ${formatDeg(dr.angleDegrees)}"
+            }
+            return RectificationResult(dr.angleDegrees, null, textLineCount, 0, dr.confidence, summary)
+        }
+
+        val hMinPos = horizObs.minOf { it.pos }
+        val hMaxPos = horizObs.maxOf { it.pos }
+        val hFit = if (horizObs.size >= 4 && (hMaxPos - hMinPos) >= h * 0.35) {
+            fitLinearFieldRobust(horizObs)
+        } else {
+            doubleArrayOf(0.0, weightedMedianSlope(horizObs))
+        }
+        var mTop = hFit[1]
+        var mBot = hFit[0] * h + hFit[1]
+        if (abs(mTop - mBot) > 0.24) {
+            val mid = (mTop + mBot) * 0.5
+            val sign = if (mBot >= mTop) 1.0 else -1.0
+            mTop = mid - sign * 0.12
+            mBot = mid + sign * 0.12
+        }
+        val mMid = (mTop + mBot) * 0.5
+        val rawDeg = (-Math.toDegrees(atan(mMid))).toFloat()
+        val pureDeskewDeg = if (abs(rawDeg) < 0.15f) 0f else (rawDeg * 10f).roundToInt() / 10f
+
+        var kL: Double
+        var kR: Double
+        if (vertObs.size >= 2) {
+            val vMinPos = vertObs.minOf { it.pos }
+            val vMaxPos = vertObs.maxOf { it.pos }
+            if ((vMaxPos - vMinPos) >= w * 0.25) {
+                val vFit = fitLinearFieldRobust(vertObs)
+                kL = vFit[1]
+                kR = vFit[0] * w + vFit[1]
+                if (abs(kL - kR) > 0.28) {
+                    val mid = (kL + kR) * 0.5
+                    val sign = if (kR >= kL) 1.0 else -1.0
+                    kL = mid - sign * 0.14
+                    kR = mid + sign * 0.14
+                }
+            } else {
+                val k = weightedMedianSlope(vertObs)
+                kL = k
+                kR = k
+            }
+        } else if (vertObs.size == 1) {
+            val k = vertObs[0].slope
+            kL = k
+            kR = k
+        } else {
+            kL = -mMid
+            kR = -mMid
+        }
+
+        val horizKeystone = abs(mBot - mTop)
+        val vertKeystone = abs(kR - kL)
+        val shear = abs(0.5 * (kL + kR) + mMid)
+        val nonRigid = max(max(horizKeystone, vertKeystone), shear)
+
+        if (nonRigid >= 0.012) {
+            val safeQuad = buildZeroClipRectifyQuad(ink, w, h, mTop, mBot, kL, kR)
+            if (safeQuad != null) {
+                return RectificationResult(
+                    deskewAngleDeg = 0f,
+                    rectifyQuad = safeQuad,
+                    textLineCount = textLineCount,
+                    verticalGuideCount = vertObs.size,
+                    confidence = 2.2f,
+                    summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = vertObs.size)
+                )
+            }
+        }
+
+        return RectificationResult(
+            deskewAngleDeg = pureDeskewDeg,
+            rectifyQuad = null,
+            textLineCount = textLineCount,
+            verticalGuideCount = vertObs.size,
+            confidence = 1.8f,
+            summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = vertObs.size)
+        )
+    }
+
+    private fun buildZeroClipRectifyQuad(
+        ink: BooleanArray,
+        w: Int,
+        h: Int,
+        mTop: Double,
+        mBot: Double,
+        kL: Double,
+        kR: Double
+    ): CropQuad? {
+        val wd = w.toDouble()
+        val hd = h.toDouble()
+        val maxX = (w - 1).toDouble()
+        val maxY = (h - 1).toDouble()
+
+        val tl = intersect(-mTop, 1.0, mTop * wd * 0.5, 1.0, -kL, kL * hd * 0.5) ?: return null
+        val tr = intersect(-mTop, 1.0, mTop * wd * 0.5, 1.0, -kR, kR * hd * 0.5 - wd) ?: return null
+        val br = intersect(-mBot, 1.0, mBot * wd * 0.5 - hd, 1.0, -kR, kR * hd * 0.5 - wd) ?: return null
+        val bl = intersect(-mBot, 1.0, mBot * wd * 0.5 - hd, 1.0, -kL, kL * hd * 0.5) ?: return null
+
+        val rawCorners = arrayOf(tl, tr, br, bl)
+        if (!isValidRectifyQuad(rawCorners, wd, hd)) return null
+
+        val rectCorners = arrayOf(
+            doubleArrayOf(0.0, 0.0),
+            doubleArrayOf(maxX, 0.0),
+            doubleArrayOf(maxX, maxY),
+            doubleArrayOf(0.0, maxY)
+        )
+        val hFwd = PerspectiveWarper.solveHomography(rawCorners, rectCorners) ?: return null
+        val hInv = PerspectiveWarper.solveHomography(rectCorners, rawCorners) ?: return null
+
+        // Ink bounding box (ignore outermost 2px scan border artifacts)
+        var inkMinX = w
+        var inkMaxX = -1
+        var inkMinY = h
+        var inkMaxY = -1
+        for (y in 2 until h - 2) {
+            val row = y * w
+            for (x in 2 until w - 2) {
+                if (ink[row + x]) {
+                    if (x < inkMinX) inkMinX = x
+                    if (x > inkMaxX) inkMaxX = x
+                    if (y < inkMinY) inkMinY = y
+                    if (y > inkMaxY) inkMaxY = y
+                }
+            }
+        }
+
+        var dstL = 0.0
+        var dstR = maxX
+        var dstT = 0.0
+        var dstB = maxY
+
+        if (inkMaxX > inkMinX && inkMaxY > inkMinY) {
+            val inkCorners = arrayOf(
+                doubleArrayOf(inkMinX.toDouble(), inkMinY.toDouble()),
+                doubleArrayOf(inkMaxX.toDouble(), inkMinY.toDouble()),
+                doubleArrayOf(inkMaxX.toDouble(), inkMaxY.toDouble()),
+                doubleArrayOf(inkMinX.toDouble(), inkMaxY.toDouble())
+            )
+            var uMin = Double.MAX_VALUE
+            var uMax = -Double.MAX_VALUE
+            var vMin = Double.MAX_VALUE
+            var vMax = -Double.MAX_VALUE
+            for (pt in inkCorners) {
+                val p = projectPoint(hFwd, pt[0], pt[1]) ?: continue
+                if (p[0] < uMin) uMin = p[0]
+                if (p[0] > uMax) uMax = p[0]
+                if (p[1] < vMin) vMin = p[1]
+                if (p[1] > vMax) vMax = p[1]
+            }
+            val marginX = 0.015 * wd
+            val marginY = 0.015 * hd
+            val capX = 0.12 * wd
+            val capY = 0.12 * hd
+            if (uMin < marginX) dstL = (uMin - marginX).coerceAtLeast(-capX)
+            if (uMax > maxX - marginX) dstR = (uMax + marginX).coerceAtMost(maxX + capX)
+            if (vMin < marginY) dstT = (vMin - marginY).coerceAtLeast(-capY)
+            if (vMax > maxY - marginY) dstB = (vMax + marginY).coerceAtMost(maxY + capY)
+        }
+
+        val sTL = projectPoint(hInv, dstL, dstT) ?: return null
+        val sTR = projectPoint(hInv, dstR, dstT) ?: return null
+        val sBR = projectPoint(hInv, dstR, dstB) ?: return null
+        val sBL = projectPoint(hInv, dstL, dstB) ?: return null
+
+        val safeCorners = arrayOf(sTL, sTR, sBR, sBL)
+        if (!isValidRectifyQuad(safeCorners, wd, hd, marginFrac = 0.48)) return null
+
+        // Intentionally UNCLAMPED so out-of-frame expansion preserves edge characters
+        return CropQuad(
+            topLeft = PointF2D((sTL[0] / maxX).toFloat(), (sTL[1] / maxY).toFloat()),
+            topRight = PointF2D((sTR[0] / maxX).toFloat(), (sTR[1] / maxY).toFloat()),
+            bottomRight = PointF2D((sBR[0] / maxX).toFloat(), (sBR[1] / maxY).toFloat()),
+            bottomLeft = PointF2D((sBL[0] / maxX).toFloat(), (sBL[1] / maxY).toFloat())
+        )
+    }
+
+    private fun isValidRectifyQuad(
+        pts: Array<DoubleArray>,
+        w: Double,
+        h: Double,
+        marginFrac: Double = 0.35
+    ): Boolean {
+        val minX = -marginFrac * w
+        val maxX = (1.0 + marginFrac) * w
+        val minY = -marginFrac * h
+        val maxY = (1.0 + marginFrac) * h
+        for (p in pts) {
+            if (!p[0].isFinite() || !p[1].isFinite()) return false
+            if (p[0] < minX || p[0] > maxX || p[1] < minY || p[1] > maxY) return false
+        }
+
+        var sign = 0
+        for (i in 0 until 4) {
+            val p0 = pts[i]
+            val p1 = pts[(i + 1) % 4]
+            val p2 = pts[(i + 2) % 4]
+            val cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+            if (abs(cross) < 1.0) return false
+            val cur = if (cross > 0.0) 1 else -1
+            if (sign == 0) sign = cur else if (sign != cur) return false
+
+            val v1x = p0[0] - p1[0]
+            val v1y = p0[1] - p1[1]
+            val v2x = p2[0] - p1[0]
+            val v2y = p2[1] - p1[1]
+            val len1 = sqrt(v1x * v1x + v1y * v1y)
+            val len2 = sqrt(v2x * v2x + v2y * v2y)
+            if (len1 < 20.0 || len2 < 20.0) return false
+            val cosA = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1.0, 1.0)
+            val deg = Math.toDegrees(acos(cosA))
+            if (deg < 58.0 || deg > 122.0) return false
+        }
+
+        var area2 = 0.0
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            area2 += a[0] * b[1] - b[0] * a[1]
+        }
+        val ratio = abs(area2 * 0.5) / (w * h)
+        return ratio in 0.55..1.55
+    }
+
+    private fun projectPoint(h: DoubleArray, x: Double, y: Double): DoubleArray? {
+        val denom = h[6] * x + h[7] * y + 1.0
+        if (abs(denom) < 1e-8) return null
+        return doubleArrayOf(
+            (h[0] * x + h[1] * y + h[2]) / denom,
+            (h[3] * x + h[4] * y + h[5]) / denom
+        )
+    }
+
+    private fun intersect(
+        a1: Double, b1: Double, c1: Double,
+        a2: Double, b2: Double, c2: Double
+    ): DoubleArray? {
+        val det = a1 * b2 - a2 * b1
+        if (abs(det) < 1e-7) return null
+        return doubleArrayOf(
+            (b1 * c2 - b2 * c1) / det,
+            (a2 * c1 - a1 * c2) / det
+        )
+    }
+
+    private fun fitHuberLine(
+        xs: DoubleArray,
+        ys: DoubleArray,
+        n: Int,
+        delta: Double,
+        iterations: Int
+    ): Pair<Double, Double>? {
+        if (n < 2) return null
+        var sx = 0.0
+        var sy = 0.0
+        for (i in 0 until n) {
+            sx += xs[i]
+            sy += ys[i]
+        }
+        val mx = sx / n
+        val my = sy / n
+        var sxx = 0.0
+        var sxy = 0.0
+        for (i in 0 until n) {
+            val dx = xs[i] - mx
+            sxx += dx * dx
+            sxy += dx * (ys[i] - my)
+        }
+        if (sxx < 1.0) return null
+        var m = sxy / sxx
+        var b = my - m * mx
+
+        for (it in 0 until iterations) {
+            var sw = 0.0
+            var wx = 0.0
+            var wy = 0.0
+            var wxx = 0.0
+            var wxy = 0.0
+            for (i in 0 until n) {
+                val r = abs(ys[i] - (m * xs[i] + b))
+                val w = if (r <= delta) 1.0 else delta / r
+                sw += w
+                wx += w * xs[i]
+                wy += w * ys[i]
+                wxx += w * xs[i] * xs[i]
+                wxy += w * xs[i] * ys[i]
+            }
+            val det = sw * wxx - wx * wx
+            if (abs(det) < 1e-9) break
+            m = (sw * wxy - wx * wy) / det
+            b = (wxx * wy - wx * wxy) / det
+        }
+        return m to b
+    }
+
+    private fun fitLinearFieldRobust(obs: List<SlopeObs>): DoubleArray {
+        if (obs.isEmpty()) return doubleArrayOf(0.0, 0.0)
+        if (obs.size == 1) return doubleArrayOf(0.0, obs[0].slope)
+        var a = 0.0
+        var b = weightedMedianSlope(obs)
+        val delta = 0.015 // ~0.85 deg Huber threshold
+        for (it in 0 until 10) {
+            var sw = 0.0
+            var sp = 0.0
+            var sy = 0.0
+            var spp = 0.0
+            var spy = 0.0
+            for (o in obs) {
+                val res = abs(o.slope - (a * o.pos + b))
+                val w = o.weight * if (res <= delta) 1.0 else delta / res
+                sw += w
+                sp += w * o.pos
+                sy += w * o.slope
+                spp += w * o.pos * o.pos
+                spy += w * o.pos * o.slope
+            }
+            val det = sw * spp - sp * sp
+            if (abs(det) < 1e-9) {
+                a = 0.0
+                if (sw > 1e-9) b = sy / sw
+                break
+            }
+            a = (sw * spy - sp * sy) / det
+            b = (spp * sy - sp * spy) / det
+        }
+        return doubleArrayOf(a, b)
+    }
+
+    private fun weightedMedianSlope(obs: List<SlopeObs>): Double {
+        if (obs.isEmpty()) return 0.0
+        val sorted = obs.sortedBy { it.slope }
+        val totalW = sorted.sumOf { it.weight }
+        var acc = 0.0
+        for (o in sorted) {
+            acc += o.weight
+            if (acc >= totalW * 0.5) return o.slope
+        }
+        return sorted.last().slope
+    }
+
+    private fun fitMarginRansac(yxPts: List<Pair<Double, Double>>, h: Int): Triple<Double, Double, Double>? {
+        val n = yxPts.size
+        if (n < 5) return null
+        val minDy = h * 0.15
+        var bestK = 0.0
+        var bestC = 0.0
+        var bestInliers = 0
+        var bestSpanY = 0.0
+
+        for (i in 0 until n) {
+            val pi = yxPts[i]
+            for (j in i + 1 until n) {
+                val pj = yxPts[j]
+                val dy = pj.first - pi.first
+                if (abs(dy) < minDy) continue
+                val k = (pj.second - pi.second) / dy
+                if (abs(k) > 0.30) continue
+                val c = pi.second - k * pi.first
+                var cnt = 0
+                var minY = Double.MAX_VALUE
+                var maxY = -Double.MAX_VALUE
+                for (p in yxPts) {
+                    if (abs(p.second - (k * p.first + c)) <= 4.5) {
+                        cnt++
+                        if (p.first < minY) minY = p.first
+                        if (p.first > maxY) maxY = p.first
+                    }
+                }
+                val span = maxY - minY
+                if (cnt > bestInliers || (cnt == bestInliers && span > bestSpanY)) {
+                    bestInliers = cnt
+                    bestSpanY = span
+                    bestK = k
+                    bestC = c
+                }
+            }
+        }
+        if (bestInliers < 5 || bestSpanY < h * 0.22) return null
+
+        val ys = DoubleArray(bestInliers)
+        val xs = DoubleArray(bestInliers)
+        var idx = 0
+        var meanX = 0.0
+        for (p in yxPts) {
+            if (abs(p.second - (bestK * p.first + bestC)) <= 4.5 && idx < bestInliers) {
+                ys[idx] = p.first
+                xs[idx] = p.second
+                meanX += p.second
+                idx++
+            }
+        }
+        val fit = fitHuberLine(ys, xs, idx, delta = 1.5, iterations = 5) ?: return null
+        if (abs(fit.first) >= 0.30) return null
+        return Triple(meanX / idx, fit.first, bestSpanY)
+    }
+
+    private fun estimateGrayBackground(gray: FloatArray, w: Int, h: Int): FloatArray {
+        val bw = max(8, (w + 3) / 4)
+        val bh = max(8, (h + 3) / 4)
+        val small = FloatArray(bw * bh)
+
+        for (by in 0 until bh) {
+            val sy0 = by * h / bh
+            val sy1 = max(sy0 + 1, (by + 1) * h / bh).coerceAtMost(h)
+            for (bx in 0 until bw) {
+                val sx0 = bx * w / bw
+                val sx1 = max(sx0 + 1, (bx + 1) * w / bw).coerceAtMost(w)
+                var maxVal = 0f
+                for (sy in sy0 until sy1) {
+                    val sRow = sy * w
+                    for (sx in sx0 until sx1) {
+                        val v = gray[sRow + sx]
+                        if (v > maxVal) maxVal = v
+                    }
+                }
+                small[by * bw + bx] = maxVal
+            }
+        }
+
+        val radius = max(2, min(bw, bh) / 22)
+        val temp = FloatArray(bw * bh)
+        val dil = FloatArray(bw * bh)
+
+        for (y in 0 until bh) {
+            val row = y * bw
+            for (x in 0 until bw) {
+                var m = 0f
+                val l = max(0, x - radius)
+                val r = min(bw - 1, x + radius)
+                for (k in l..r) if (small[row + k] > m) m = small[row + k]
+                temp[row + x] = m
+            }
+        }
+        for (x in 0 until bw) {
+            for (y in 0 until bh) {
+                var m = 0f
+                val t = max(0, y - radius)
+                val b = min(bh - 1, y + radius)
+                for (k in t..b) if (temp[k * bw + x] > m) m = temp[k * bw + x]
+                dil[y * bw + x] = m
+            }
+        }
+
+        for (y in 0 until bh) {
+            val row = y * bw
+            for (x in 0 until bw) {
+                var acc = 0f
+                val l = max(0, x - radius)
+                val r = min(bw - 1, x + radius)
+                for (k in l..r) acc += dil[row + k]
+                temp[row + x] = acc / (r - l + 1)
+            }
+        }
+        for (x in 0 until bw) {
+            for (y in 0 until bh) {
+                var acc = 0f
+                val t = max(0, y - radius)
+                val b = min(bh - 1, y + radius)
+                for (k in t..b) acc += temp[k * bw + x]
+                dil[y * bw + x] = acc / (b - t + 1)
+            }
+        }
+
+        val bg = FloatArray(w * h)
+        val xs = if (w > 1) (bw - 1).toFloat() / (w - 1).toFloat() else 0f
+        val ys = if (h > 1) (bh - 1).toFloat() / (h - 1).toFloat() else 0f
+        for (y in 0 until h) {
+            val fyTotal = y * ys
+            val y0 = floor(fyTotal).toInt().coerceIn(0, bh - 1)
+            val y1 = min(y0 + 1, bh - 1)
+            val fy = fyTotal - y0
+            val ify = 1f - fy
+            val r0 = y0 * bw
+            val r1 = y1 * bw
+            val outRow = y * w
+            for (x in 0 until w) {
+                val fxTotal = x * xs
+                val x0 = floor(fxTotal).toInt().coerceIn(0, bw - 1)
+                val x1 = min(x0 + 1, bw - 1)
+                val fx = fxTotal - x0
+                val ifx = 1f - fx
+                bg[outRow + x] = ifx * ify * dil[r0 + x0] +
+                    fx * ify * dil[r0 + x1] +
+                    ifx * fy * dil[r1 + x0] +
+                    fx * fy * dil[r1 + x1]
+            }
+        }
+        return bg
+    }
+
+    private fun buildSummary(is2D: Boolean, angleDeg: Float, textLines: Int, vertGuides: Int): String {
+        return if (is2D) {
+            when {
+                textLines > 0 && vertGuides > 0 -> "Rata 2D • $textLines baris & $vertGuides garis"
+                vertGuides > 0 -> "Rata 2D • $vertGuides garis kolom"
+                else -> "Rata 2D • $textLines baris teks"
+            }
+        } else {
+            if (abs(angleDeg) < 0.1f) {
+                if (textLines > 0) "Sudah lurus • $textLines baris" else "Sudah lurus (0,0°)"
+            } else {
+                val prefix = if (textLines > 0) "$textLines baris" else "Garis"
+                "$prefix • ${formatDeg(angleDeg)}"
+            }
+        }
+    }
+
+    private fun formatDeg(angle: Float): String {
+        val formatted = String.format(Locale.US, "%+.1f°", angle).replace('.', ',')
+        return if (abs(angle) < 0.05f) "0,0°" else formatted
+    }
+}

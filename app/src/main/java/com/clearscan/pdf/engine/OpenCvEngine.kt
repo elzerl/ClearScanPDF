@@ -561,6 +561,212 @@ object OpenCvEngine {
     }
 
     /**
+     * Single-pass composite warp combining 4-point perspective [cropQuad], optional unclamped
+     * 2D [rectifyQuad] ("Rata Cetak"), and CW-positive [deskewAngle] into ONE OpenCV
+     * [Imgproc.INTER_CUBIC] [Imgproc.warpPerspective] call so text never softens from
+     * double resampling.
+     */
+    fun warpCompositeCubic(
+        source: Bitmap,
+        cropQuad: CropQuad,
+        rectifyQuad: CropQuad?,
+        deskewAngle: Float,
+        maxOutDim: Int = 0
+    ): Bitmap? {
+        if (!ensureInitialized()) return null
+        val norm = cropQuad.clamped().ordered()
+        if (norm.isFull() &&
+            rectifyQuad == null &&
+            abs(deskewAngle) < 0.1f &&
+            (maxOutDim <= 0 || max(source.width, source.height) <= maxOutDim)
+        ) {
+            return source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
+        val srcRgba = Mat()
+        val dstRgba = Mat()
+        val cropSrcPts = MatOfPoint2f()
+        val rectPts = MatOfPoint2f()
+        val rectSrcPts = MatOfPoint2f()
+        val mCrop = Mat.eye(3, 3, CvType.CV_64F)
+        val mRect = Mat.eye(3, 3, CvType.CV_64F)
+        val mRot = Mat.eye(3, 3, CvType.CV_64F)
+        val mTmp = Mat()
+        val mTotal = Mat()
+        val emptyMat = Mat()
+        var cropH: Mat? = null
+        var rectH: Mat? = null
+        var rot2x3: Mat? = null
+        var mPost: Mat? = null
+        var mask: Mat? = null
+        var invMask: Mat? = null
+        var polyMat: MatOfPoint? = null
+
+        return try {
+            Utils.bitmapToMat(source, srcRgba)
+            val sw = srcRgba.cols().toDouble()
+            val sh = srcRgba.rows().toDouble()
+            val maxSX = max(1.0, sw - 1.0)
+            val maxSY = max(1.0, sh - 1.0)
+
+            val tl = Point(norm.topLeft.x * maxSX, norm.topLeft.y * maxSY)
+            val tr = Point(norm.topRight.x * maxSX, norm.topRight.y * maxSY)
+            val br = Point(norm.bottomRight.x * maxSX, norm.bottomRight.y * maxSY)
+            val bl = Point(norm.bottomLeft.x * maxSX, norm.bottomLeft.y * maxSY)
+
+            val widthTop = hypot(tr.x - tl.x, tr.y - tl.y)
+            val widthBot = hypot(br.x - bl.x, br.y - bl.y)
+            val heightLeft = hypot(bl.x - tl.x, bl.y - tl.y)
+            val heightRight = hypot(br.x - tr.x, br.y - tr.y)
+
+            var outW = max(widthTop, widthBot).coerceAtLeast(64.0)
+            var outH = max(heightLeft, heightRight).coerceAtLeast(64.0)
+            val limit = if (maxOutDim > 0) maxOutDim.toDouble() else max(sw, sh)
+            val longest = max(outW, outH)
+            if (longest > limit) {
+                val r = limit / longest
+                outW *= r
+                outH *= r
+            }
+            val iW = outW.roundToInt().coerceAtLeast(64)
+            val iH = outH.roundToInt().coerceAtLeast(64)
+            val maxDX = max(1.0, (iW - 1).toDouble())
+            val maxDY = max(1.0, (iH - 1).toDouble())
+
+            rectPts.fromArray(
+                Point(0.0, 0.0),
+                Point(maxDX, 0.0),
+                Point(maxDX, maxDY),
+                Point(0.0, maxDY)
+            )
+
+            if (norm.isFull()) {
+                mCrop.put(0, 0, maxDX / maxSX)
+                mCrop.put(1, 1, maxDY / maxSY)
+            } else {
+                cropSrcPts.fromArray(tl, tr, br, bl)
+                cropH = Imgproc.getPerspectiveTransform(cropSrcPts, rectPts)
+                cropH.copyTo(mCrop)
+            }
+
+            if (rectifyQuad != null) {
+                // Intentionally UNCLAMPED so edge characters remain unclipped
+                rectSrcPts.fromArray(
+                    Point(rectifyQuad.topLeft.x * maxDX, rectifyQuad.topLeft.y * maxDY),
+                    Point(rectifyQuad.topRight.x * maxDX, rectifyQuad.topRight.y * maxDY),
+                    Point(rectifyQuad.bottomRight.x * maxDX, rectifyQuad.bottomRight.y * maxDY),
+                    Point(rectifyQuad.bottomLeft.x * maxDX, rectifyQuad.bottomLeft.y * maxDY)
+                )
+                rectH = Imgproc.getPerspectiveTransform(rectSrcPts, rectPts)
+                rectH.copyTo(mRect)
+            }
+
+            if (abs(deskewAngle) >= 0.1f) {
+                val center = Point(maxDX * 0.5, maxDY * 0.5)
+                // Negate angle: OpenCV is CCW-positive, AutoDeskewer/TextGridRectifier are CW-positive
+                rot2x3 = Imgproc.getRotationMatrix2D(center, -deskewAngle.toDouble(), 1.0)
+                val rData = DoubleArray(6)
+                rot2x3.get(0, 0, rData)
+                mRot.put(0, 0, rData[0], rData[1], rData[2], rData[3], rData[4], rData[5])
+            }
+
+            Core.gemm(mRect, mCrop, 1.0, emptyMat, 0.0, mTmp)
+            Core.gemm(mRot, mTmp, 1.0, emptyMat, 0.0, mTotal)
+
+            Imgproc.warpPerspective(
+                srcRgba,
+                dstRgba,
+                mTotal,
+                Size(iW.toDouble(), iH.toDouble()),
+                Imgproc.INTER_CUBIC,
+                Core.BORDER_REPLICATE
+            )
+
+            // Mask pixels outside the projected cropped-paper polygon so expanded 2D margins
+            // show clean paper color instead of desk background or stretched border lines.
+            if (rectifyQuad != null) {
+                mPost = Mat()
+                Core.gemm(mRot, mRect, 1.0, emptyMat, 0.0, mPost)
+                val postData = DoubleArray(9)
+                mPost.get(0, 0, postData)
+
+                val cornersIn = arrayOf(
+                    0.0 to 0.0,
+                    maxDX to 0.0,
+                    maxDX to maxDY,
+                    0.0 to maxDY
+                )
+                val validPoly = Array(4) { i ->
+                    val (cx, cy) = cornersIn[i]
+                    val denom = postData[6] * cx + postData[7] * cy + postData[8]
+                    val safeD = if (abs(denom) < 1e-8) 1.0 else denom
+                    val px = (postData[0] * cx + postData[1] * cy + postData[2]) / safeD
+                    val py = (postData[3] * cx + postData[4] * cy + postData[5]) / safeD
+                    Point(px.roundToInt().toDouble(), py.roundToInt().toDouble())
+                }
+
+                // Estimate paper fill RGB from central 60% of dstRgba (40x40 grid, 85th percentile)
+                val histR = IntArray(256)
+                val histG = IntArray(256)
+                val histB = IntArray(256)
+                val yStart = (iH * 0.20).toInt()
+                val yEnd = (iH * 0.80).toInt().coerceAtLeast(yStart + 1)
+                val xStart = (iW * 0.20).toInt()
+                val xEnd = (iW * 0.80).toInt().coerceAtLeast(xStart + 1)
+                var sampleCount = 0
+                for (gy in 0 until 40) {
+                    val sy = (yStart + gy * (yEnd - yStart) / 40).coerceIn(0, iH - 1)
+                    for (gx in 0 until 40) {
+                        val sx = (xStart + gx * (xEnd - xStart) / 40).coerceIn(0, iW - 1)
+                        val v = dstRgba.get(sy, sx) ?: continue
+                        if (v.size >= 3) {
+                            histR[v[0].toInt().coerceIn(0, 255)]++
+                            histG[v[1].toInt().coerceIn(0, 255)]++
+                            histB[v[2].toInt().coerceIn(0, 255)]++
+                            sampleCount++
+                        }
+                    }
+                }
+                val pR = if (sampleCount > 0) ImageOps.histogramPercentile(histR, sampleCount, 0.85f).toDouble() else 255.0
+                val pG = if (sampleCount > 0) ImageOps.histogramPercentile(histG, sampleCount, 0.85f).toDouble() else 255.0
+                val pB = if (sampleCount > 0) ImageOps.histogramPercentile(histB, sampleCount, 0.85f).toDouble() else 255.0
+
+                mask = Mat.zeros(iH, iW, CvType.CV_8UC1)
+                invMask = Mat()
+                polyMat = MatOfPoint(*validPoly)
+                Imgproc.fillConvexPoly(mask, polyMat, Scalar(255.0))
+                Core.bitwise_not(mask, invMask)
+                dstRgba.setTo(Scalar(pR, pG, pB, 255.0), invMask)
+            }
+
+            val outBmp = Bitmap.createBitmap(iW, iH, Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(dstRgba, outBmp)
+            outBmp
+        } catch (_: Throwable) {
+            null
+        } finally {
+            polyMat?.release()
+            invMask?.release()
+            mask?.release()
+            mPost?.release()
+            rot2x3?.release()
+            rectH?.release()
+            cropH?.release()
+            emptyMat.release()
+            mTotal.release()
+            mTmp.release()
+            mRot.release()
+            mRect.release()
+            mCrop.release()
+            rectSrcPts.release()
+            rectPts.release()
+            cropSrcPts.release()
+            srcRgba.release()
+            dstRgba.release()
+        }
+    }
+
+    /**
      * Native C++ OpenCV enhancement pipeline combining:
      * 1. Edge-preserving bilateral denoise (removes phone ISO grain while keeping text edges sharp)
      * 2. CIE-LAB local adaptive CLAHE clarity (applied ONLY to ink/midtones so white paper stays pure)

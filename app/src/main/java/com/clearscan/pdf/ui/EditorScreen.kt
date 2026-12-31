@@ -129,6 +129,7 @@ fun EditorScreen(
     onUpdateParams: (EnhanceParams) -> Unit,
     onResetParams: () -> Unit,
     onRunAutoDeskew: () -> Unit,
+    onResetRectify2D: () -> Unit,
     onSetManualDeskew: (Float) -> Unit,
     onRotate90: (Int) -> Unit,
     onUpdateCropDraft: (CropQuad) -> Unit,
@@ -268,9 +269,11 @@ fun EditorScreen(
                     val pillText = if (preview.compareOriginal) {
                         "Asli (Sebelum)"
                     } else {
-                        val anglePart = if (abs(page.deskewAngle) >= 0.1f) {
-                            " • ${ScannerController.formatAngle(page.deskewAngle)}"
-                        } else ""
+                        val anglePart = when {
+                            page.rectifyQuad != null -> " • Rata 2D"
+                            abs(page.deskewAngle) >= 0.1f -> " • ${ScannerController.formatAngle(page.deskewAngle)}"
+                            else -> ""
+                        }
                         "${page.enhanceParams.preset.label}$anglePart"
                     }
                     Surface(
@@ -378,6 +381,7 @@ fun EditorScreen(
                         EditorTab.DESKEW -> DeskewPanel(
                             page = page,
                             onRunAutoDeskew = onRunAutoDeskew,
+                            onResetRectify2D = onResetRectify2D,
                             onSetManualDeskew = onSetManualDeskew,
                             onRotate90 = onRotate90
                         )
@@ -674,6 +678,7 @@ private fun EnhanceSliderRow(
 private fun DeskewPanel(
     page: ScannedPage,
     onRunAutoDeskew: () -> Unit,
+    onResetRectify2D: () -> Unit,
     onSetManualDeskew: (Float) -> Unit,
     onRotate90: (Int) -> Unit
 ) {
@@ -696,7 +701,7 @@ private fun DeskewPanel(
         ) {
             Icon(Icons.Rounded.Straighten, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Jalankan Auto Deskew", fontWeight = FontWeight.SemiBold)
+            Text("Rata Cetak Otomatis (Teks & Tabel)", fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
 
         Surface(
@@ -710,16 +715,37 @@ private fun DeskewPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Sudut terdeteksi: ${ScannerController.formatAngle(page.detectedDeskewAngle)}",
-                    style = MaterialTheme.typography.bodySmall.copy(color = SlateInk)
+                    text = page.deskewSummary.ifEmpty {
+                        "Sudut terdeteksi: ${ScannerController.formatAngle(page.detectedDeskewAngle)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(color = SlateInk),
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = if (page.autoDeskewEnabled) "Otomatis Aktif" else "Manual",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = TealDark,
-                        fontWeight = FontWeight.SemiBold
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (page.rectifyQuad != null) {
+                        TextButton(
+                            onClick = onResetRectify2D,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp)
+                        ) {
+                            Text("Reset 2D", color = TealPrimary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Text(
+                        text = when {
+                            page.rectifyQuad != null -> "Rata 2D Aktif"
+                            page.autoDeskewEnabled -> "Otomatis Aktif"
+                            else -> "Manual"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = TealDark,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     )
-                )
+                }
             }
         }
 

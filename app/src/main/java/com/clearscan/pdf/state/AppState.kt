@@ -17,24 +17,41 @@ data class ScannedPage(
     val sourceHeight: Int = 0,
     val rotation90: Int = 0,
     val cropQuad: CropQuad = CropQuad.FULL,
+    val rectifyQuad: CropQuad? = null,
     val autoDeskewEnabled: Boolean = true,
     val deskewAngle: Float = 0f,
     val detectedDeskewAngle: Float = 0f,
     val detectedDeskewConfidence: Float = 0f,
+    val deskewSummary: String = "",
     val enhanceParams: EnhanceParams = FilterPreset.AI_CLARITY.defaultParams(),
     val revision: Int = 0
 )
 
+data class ScanDocument(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val pages: List<ScannedPage> = emptyList(),
+    val lastExportedPdfName: String? = null
+)
+
+enum class HomeTab(val label: String) {
+    DOCUMENTS("Dokumen Scan"),
+    PDF_FILES("File PDF")
+}
+
 sealed interface Screen {
     data object Home : Screen
-    data object Camera : Screen
-    data class CropConfirm(val pageId: String) : Screen
-    data class Editor(val pageId: String) : Screen
+    data class DocumentDetail(val docId: String) : Screen
+    data class Camera(val targetDocId: String? = null) : Screen
+    data class CropConfirm(val docId: String, val pageId: String) : Screen
+    data class Editor(val docId: String, val pageId: String) : Screen
 }
 
 enum class EditorTab(val label: String) {
     MAGIC_COLOR("Magic Color"),
-    DESKEW("Auto Deskew"),
+    DESKEW("Rata Cetak"),
     CROP("Potong")
 }
 
@@ -46,6 +63,8 @@ data class BusyState(
 
 data class ExportDialogState(
     val visible: Boolean = false,
+    val targetDocId: String? = null,
+    val suggestedFileName: String = "",
     val exporting: Boolean = false,
     val progressCurrent: Int = 0,
     val progressTotal: Int = 0,
@@ -54,6 +73,7 @@ data class ExportDialogState(
 )
 
 data class CropConfirmState(
+    val docId: String? = null,
     val pageId: String? = null,
     val rawBitmap: Bitmap? = null,
     val cropDraft: CropQuad = CropQuad.FULL,
@@ -64,6 +84,7 @@ data class CropConfirmState(
 )
 
 data class EditorPreviewState(
+    val docId: String? = null,
     val pageId: String? = null,
     val processedBitmap: Bitmap? = null,
     val originalBitmap: Bitmap? = null,
@@ -77,7 +98,9 @@ data class EditorPreviewState(
 
 data class ScannerUiState(
     val screen: Screen = Screen.Home,
-    val pages: List<ScannedPage> = emptyList(),
+    val documents: List<ScanDocument> = emptyList(),
+    val homeTab: HomeTab = HomeTab.DOCUMENTS,
+    val searchQuery: String = "",
     val exportedPdfs: List<ExportedPdfInfo> = emptyList(),
     val engineMode: EngineMode = EngineMode.OPENCV_AI_HD,
     val openCvReady: Boolean = false,
@@ -86,4 +109,6 @@ data class ScannerUiState(
     val cropConfirm: CropConfirmState = CropConfirmState(),
     val editor: EditorPreviewState = EditorPreviewState(),
     val exportDialog: ExportDialogState = ExportDialogState()
-)
+) {
+    fun findDocument(docId: String?): ScanDocument? = documents.find { it.id == docId }
+}

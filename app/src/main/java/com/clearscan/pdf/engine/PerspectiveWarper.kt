@@ -92,6 +92,72 @@ object PerspectiveWarper {
     }
 
     /**
+     * Applies an unclamped 2D rectification homography (mapping output rectangle back to
+     * [rectifyQuad] in post-crop coordinates) using edge-clamped bilinear sampling so local
+     * shadows blend seamlessly with zero corner wedges or clipped edge characters.
+     */
+    fun warpRectify(src: ImageBuffer, rectifyQuad: CropQuad): ImageBuffer {
+        val sw = src.width
+        val sh = src.height
+        val maxSX = (sw - 1).toDouble()
+        val maxSY = (sh - 1).toDouble()
+
+        val dstPts = arrayOf(
+            doubleArrayOf(0.0, 0.0),
+            doubleArrayOf(maxSX, 0.0),
+            doubleArrayOf(maxSX, maxSY),
+            doubleArrayOf(0.0, maxSY)
+        )
+        // Intentionally do NOT call clamped() or ordered() on rectifyQuad
+        val srcPts = arrayOf(
+            doubleArrayOf(rectifyQuad.topLeft.x * maxSX, rectifyQuad.topLeft.y * maxSY),
+            doubleArrayOf(rectifyQuad.topRight.x * maxSX, rectifyQuad.topRight.y * maxSY),
+            doubleArrayOf(rectifyQuad.bottomRight.x * maxSX, rectifyQuad.bottomRight.y * maxSY),
+            doubleArrayOf(rectifyQuad.bottomLeft.x * maxSX, rectifyQuad.bottomLeft.y * maxSY)
+        )
+
+        val h = solveHomography(dstPts, srcPts) ?: return src
+        val h00 = h[0]
+        val h01 = h[1]
+        val h02 = h[2]
+        val h10 = h[3]
+        val h11 = h[4]
+        val h12 = h[5]
+        val h20 = h[6]
+        val h21 = h[7]
+
+        val out = IntArray(sw * sh)
+        val sPix = src.pixels
+        val clampX = (sw - 1).toFloat()
+        val clampY = (sh - 1).toFloat()
+        val fill = ImageOps.estimatePaperFillColor(src)
+
+        for (y in 0 until sh) {
+            val dy = y.toDouble()
+            val rowOffset = y * sw
+            val xNumBase = h01 * dy + h02
+            val yNumBase = h11 * dy + h12
+            val wBase = h21 * dy + 1.0
+            for (x in 0 until sw) {
+                val dx = x.toDouble()
+                val denom = h20 * dx + wBase
+                if (abs(denom) < 1e-8) {
+                    out[rowOffset + x] = fill
+                    continue
+                }
+                val sx = ((h00 * dx + xNumBase) / denom).toFloat()
+                val sy = ((h10 * dx + yNumBase) / denom).toFloat()
+                out[rowOffset + x] = if (sx < 0f || sx > clampX || sy < 0f || sy > clampY) {
+                    fill
+                } else {
+                    ImageOps.sampleBilinear(sPix, sw, sh, sx, sy)
+                }
+            }
+        }
+        return ImageBuffer(sw, sh, out)
+    }
+
+    /**
      * Solves for 3x3 homography matrix (normalized with h22 = 1) mapping
      * each `from[i]` -> `to[i]` using Gaussian elimination with partial pivoting.
      */

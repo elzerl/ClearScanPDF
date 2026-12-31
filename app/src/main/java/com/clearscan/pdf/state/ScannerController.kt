@@ -3,7 +3,6 @@ package com.clearscan.pdf.state
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import com.clearscan.pdf.engine.AutoDeskewer
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
@@ -11,6 +10,7 @@ import com.clearscan.pdf.engine.FilterPreset
 import com.clearscan.pdf.engine.ProcessingEngine
 import com.clearscan.pdf.engine.defaultParams
 import com.clearscan.pdf.io.AndroidBitmapAdapter
+import com.clearscan.pdf.io.DocumentRepository
 import com.clearscan.pdf.io.ExportedPdfInfo
 import com.clearscan.pdf.io.PdfExportOptions
 import com.clearscan.pdf.io.PdfIoManager
@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -55,6 +58,7 @@ class ScannerController(private val appContext: Context) {
     private var previewRenderJob: Job? = null
     private var enhanceFastJob: Job? = null
     private var enhanceHdJob: Job? = null
+    private var persistJob: Job? = null
 
     init {
         val cvOk = ProcessingEngine.isOpenCvAvailable()
@@ -64,7 +68,20 @@ class ScannerController(private val appContext: Context) {
                 engineMode = if (cvOk) EngineMode.OPENCV_AI_HD else EngineMode.CLEARSCAN_CLASSIC
             )
         }
-        refreshExportedPdfs()
+        scope.launch {
+            val (docs, pdfs) = withContext(Dispatchers.IO) {
+                DocumentRepository.load(appContext) to PdfIoManager.listExportedPdfs(appContext)
+            }
+            _uiState.update { it.copy(documents = docs, exportedPdfs = pdfs) }
+        }
+    }
+
+    private fun persistDocuments() {
+        val snapshot = _uiState.value.documents
+        persistJob?.cancel()
+        persistJob = scope.launch(Dispatchers.IO) {
+            runCatching { DocumentRepository.save(appContext, snapshot) }
+        }
     }
 
     fun consumeToast() {
@@ -73,6 +90,14 @@ class ScannerController(private val appContext: Context) {
 
     fun showToast(message: String) {
         _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    fun setHomeTab(tab: HomeTab) {
+        _uiState.update { it.copy(homeTab = tab) }
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
     }
 
     fun toggleEngineMode() {
@@ -98,7 +123,7 @@ class ScannerController(private val appContext: Context) {
 
         val curPage = currentEditorPage()
         if (curPage != null) {
-            loadEditorPreview(curPage, forceReloadSource = false)
+            loadEditorPreview(curPage.first, curPage.second, forceReloadSource = false)
         }
     }
 
@@ -109,14 +134,136 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    fun openCamera() {
-        _uiState.update { it.copy(screen = Screen.Camera) }
+    private fun defaultDocTitle(prefix: String = "Scan"): String {
+        val stamp = SimpleDateFormat("dd MMM HH.mm", Locale("id", "ID")).format(Date())
+        return "$prefix $stamp"
+    }
+
+    private fun ensureTargetDocument(targetDocId: String?, defaultTitle: String): String {
+        val existing = _uiState.value.findDocument(targetDocId)
+        if (existing != null) return existing.id
+        val now = System.currentTimeMillis()
+        val newDoc = ScanDocument(
+            title = defaultTitle.trim().ifEmpty { defaultDocTitle() },
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        _uiState.update { st -> st.copy(documents = listOf(newDoc) + st.documents) }
+        persistDocuments()
+        return newDoc.id
+    }
+
+    private fun appendPagesToDocument(docId: String, newPages: List<ScannedPage>) {
+        if (newPages.isEmpty()) return
+        val now = System.currentTimeMillis()
+        _uiState.update { st ->
+            val updated = st.documents.map { doc ->
+                if (doc.id == docId) {
+                    doc.copy(pages = doc.pages + newPages, updatedAtMillis = now)
+                } else doc
+            }.sortedByDescending { it.updatedAtMillis }
+            st.copy(documents = updated)
+        }
+        persistDocuments()
+    }
+
+    private fun updatePageInDocument(docId: String, updatedPage: ScannedPage) {
+        val now = System.currentTimeMillis()
+        _uiState.update { st ->
+            val updated = st.documents.map { doc ->
+                if (doc.id == docId) {
+                    doc.copy(
+                        pages = doc.pages.map { if (it.id == updatedPage.id) updatedPage else it },
+                        updatedAtMillis = now
+                    )
+                } else doc
+            }.sortedByDescending { it.updatedAtMillis }
+            st.copy(documents = updated)
+        }
+        persistDocuments()
+    }
+
+    fun createDocument(title: String, openCameraAfter: Boolean = false): String {
+        val cleanTitle = title.trim().ifEmpty { defaultDocTitle("Dokumen") }
+        val now = System.currentTimeMillis()
+        val doc = ScanDocument(
+            title = cleanTitle,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        _uiState.update { st ->
+            st.copy(
+                documents = listOf(doc) + st.documents,
+                homeTab = HomeTab.DOCUMENTS,
+                screen = if (openCameraAfter) Screen.Camera(doc.id) else Screen.DocumentDetail(doc.id),
+                toastMessage = "Dokumen \"${doc.title}\" dibuat"
+            )
+        }
+        persistDocuments()
+        return doc.id
+    }
+
+    fun openDocument(docId: String) {
+        if (_uiState.value.findDocument(docId) == null) return
+        _uiState.update {
+            it.copy(
+                screen = Screen.DocumentDetail(docId),
+                editor = it.editor.copy(compareOriginal = false),
+                cropConfirm = CropConfirmState()
+            )
+        }
+    }
+
+    fun renameDocument(docId: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) {
+            showToast("Nama dokumen tidak boleh kosong.")
+            return
+        }
+        val now = System.currentTimeMillis()
+        _uiState.update { st ->
+            val updated = st.documents.map { doc ->
+                if (doc.id == docId) doc.copy(title = clean, updatedAtMillis = now) else doc
+            }.sortedByDescending { it.updatedAtMillis }
+            st.copy(documents = updated, toastMessage = "Nama diubah menjadi \"$clean\"")
+        }
+        persistDocuments()
+    }
+
+    fun deleteDocument(docId: String) {
+        val target = _uiState.value.findDocument(docId) ?: return
+        target.pages.forEach { p ->
+            runCatching { File(p.sourceFilePath).delete() }
+            runCatching { File(p.thumbnailPath).delete() }
+        }
+        if (target.pages.any { it.id == cachedPageId }) {
+            clearPreviewCache()
+        }
+        _uiState.update { st ->
+            val stays = when (val s = st.screen) {
+                is Screen.DocumentDetail -> s.docId != docId
+                is Screen.Camera -> s.targetDocId != docId
+                is Screen.CropConfirm -> s.docId != docId
+                is Screen.Editor -> s.docId != docId
+                Screen.Home -> true
+            }
+            st.copy(
+                documents = st.documents.filterNot { it.id == docId },
+                screen = if (stays) st.screen else Screen.Home,
+                toastMessage = "Dokumen \"${target.title}\" dihapus"
+            )
+        }
+        persistDocuments()
+    }
+
+    fun openCamera(targetDocId: String? = null) {
+        _uiState.update { it.copy(screen = Screen.Camera(targetDocId)) }
     }
 
     fun navigateHome() {
-        val prevEditorId = (_uiState.value.screen as? Screen.Editor)?.pageId
-        if (prevEditorId != null) {
-            flushThumbnail(prevEditorId)
+        val ed = _uiState.value.screen as? Screen.Editor
+        if (ed != null) {
+            flushThumbnail(ed.docId, ed.pageId)
         }
         _uiState.update {
             it.copy(
@@ -127,17 +274,45 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    fun openEditor(pageId: String) {
-        val page = _uiState.value.pages.find { it.id == pageId } ?: return
-        val prevEditorId = (_uiState.value.screen as? Screen.Editor)?.pageId
-        if (prevEditorId != null && prevEditorId != pageId) {
-            flushThumbnail(prevEditorId)
+    fun navigateBackFromEditor() {
+        val ed = _uiState.value.screen as? Screen.Editor
+        if (ed != null) {
+            flushThumbnail(ed.docId, ed.pageId)
+            if (_uiState.value.findDocument(ed.docId) != null) {
+                _uiState.update {
+                    it.copy(
+                        screen = Screen.DocumentDetail(ed.docId),
+                        editor = it.editor.copy(compareOriginal = false),
+                        cropConfirm = CropConfirmState()
+                    )
+                }
+                return
+            }
+        }
+        navigateHome()
+    }
+
+    fun navigateBackFromCamera(targetDocId: String?) {
+        if (targetDocId != null && _uiState.value.findDocument(targetDocId) != null) {
+            openDocument(targetDocId)
+        } else {
+            navigateHome()
+        }
+    }
+
+    fun openEditor(docId: String, pageId: String) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val page = doc.pages.find { it.id == pageId } ?: return
+        val prevEd = _uiState.value.screen as? Screen.Editor
+        if (prevEd != null && prevEd.pageId != pageId) {
+            flushThumbnail(prevEd.docId, prevEd.pageId)
         }
         _uiState.update {
             it.copy(
-                screen = Screen.Editor(pageId),
+                screen = Screen.Editor(docId, pageId),
                 cropConfirm = CropConfirmState(),
                 editor = EditorPreviewState(
+                    docId = docId,
                     pageId = pageId,
                     isRendering = true,
                     isHdReady = false,
@@ -147,27 +322,26 @@ class ScannerController(private val appContext: Context) {
                 )
             )
         }
-        loadEditorPreview(page, forceReloadSource = (cachedPageId != page.id))
+        loadEditorPreview(docId, page, forceReloadSource = (cachedPageId != page.id))
     }
 
     fun openAdjacentPage(delta: Int) {
-        val curId = (_uiState.value.screen as? Screen.Editor)?.pageId ?: return
-        val pages = _uiState.value.pages
-        val idx = pages.indexOfFirst { it.id == curId }
+        val ed = _uiState.value.screen as? Screen.Editor ?: return
+        val pages = _uiState.value.findDocument(ed.docId)?.pages ?: return
+        val idx = pages.indexOfFirst { it.id == ed.pageId }
         if (idx == -1) return
         val targetIdx = idx + delta
         if (targetIdx !in pages.indices) return
-        openEditor(pages[targetIdx].id)
+        openEditor(ed.docId, pages[targetIdx].id)
     }
 
     fun setEditorTab(tab: EditorTab) {
-        val curId = (_uiState.value.screen as? Screen.Editor)?.pageId
-        val curPage = curId?.let { id -> _uiState.value.pages.find { it.id == id } }
+        val cur = currentEditorPage()?.second
         _uiState.update {
             it.copy(
                 editor = it.editor.copy(
                     activeTab = tab,
-                    cropDraft = if (tab == EditorTab.CROP && curPage != null) curPage.cropQuad else it.editor.cropDraft,
+                    cropDraft = if (tab == EditorTab.CROP && cur != null) cur.cropQuad else it.editor.cropDraft,
                     compareOriginal = if (tab == EditorTab.CROP) false else it.editor.compareOriginal
                 )
             )
@@ -180,22 +354,17 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    /**
-     * Handles a raw full-resolution photo captured by CameraX.
-     * - [singlePageMode] = true (`Satu Halaman`): opens [Screen.CropConfirm] right away so user
-     *   can inspect or drag any of the 8 handles with the live 2.5x zoom loupe before enhancing.
-     * - [singlePageMode] = false (`Beberapa Halaman`): runs auto-crop + auto-deskew + enhancement
-     *   directly so batch scanning remains rapid.
-     */
     fun addCameraCaptureFile(
         tempFile: File,
         initialLiveQuad: CropQuad? = null,
-        singlePageMode: Boolean = true
+        singlePageMode: Boolean = true,
+        targetDocId: String? = null
     ) {
         val engine = _uiState.value.engineMode
         scope.launch {
             _uiState.update { it.copy(busy = BusyState("Menyimpan foto resolusi maksimal...")) }
             try {
+                val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan"))
                 if (singlePageMode) {
                     val (page, cropPreviewBmp) = withContext(Dispatchers.Default) {
                         val destFile = File(pagesDir, "page_${UUID.randomUUID()}.jpg")
@@ -230,12 +399,14 @@ class ScannerController(private val appContext: Context) {
                         p to previewBmp
                     }
 
+                    appendPagesToDocument(resolvedDocId, listOf(page))
+
                     _uiState.update {
                         it.copy(
-                            pages = it.pages + page,
                             busy = null,
-                            screen = Screen.CropConfirm(page.id),
+                            screen = Screen.CropConfirm(resolvedDocId, page.id),
                             cropConfirm = CropConfirmState(
+                                docId = resolvedDocId,
                                 pageId = page.id,
                                 rawBitmap = cropPreviewBmp,
                                 cropDraft = page.cropQuad,
@@ -260,15 +431,17 @@ class ScannerController(private val appContext: Context) {
                         tempFile.delete()
                         buildInitialPage(destFile, rawW, rawH, detectEdges = true, fallbackQuad = initialLiveQuad, engine = engine)
                     }
-                    _uiState.update {
+                    appendPagesToDocument(resolvedDocId, listOf(page))
+                    _uiState.update { st ->
+                        val nextScreen = if (st.screen is Screen.Camera && st.screen.targetDocId == null) {
+                            Screen.Camera(resolvedDocId)
+                        } else st.screen
                         val cropNote = if (!page.cropQuad.isFull()) "Auto-crop • " else ""
-                        val skewNote = if (abs(page.detectedDeskewAngle) >= 0.2f) {
-                            " • Deskew ${formatAngle(page.detectedDeskewAngle)}"
-                        } else ""
-                        it.copy(
-                            pages = it.pages + page,
+                        val rectNote = if (page.deskewSummary.isNotEmpty()) " • ${page.deskewSummary}" else ""
+                        st.copy(
+                            screen = nextScreen,
                             busy = null,
-                            toastMessage = "${cropNote}${page.enhanceParams.preset.label}$skewNote"
+                            toastMessage = "${cropNote}${page.enhanceParams.preset.label}$rectNote"
                         )
                     }
                 }
@@ -328,24 +501,27 @@ class ScannerController(private val appContext: Context) {
 
     fun confirmCropAndOpenEditor() {
         val cc = _uiState.value.cropConfirm
+        val docId = cc.docId ?: return
         val pageId = cc.pageId ?: return
-        val page = _uiState.value.pages.find { it.id == pageId } ?: return
+        val page = _uiState.value.findDocument(docId)?.pages?.find { it.id == pageId } ?: return
         val engine = _uiState.value.engineMode
         val quad = cc.cropDraft.clamped().ordered()
         val rot = cc.rotation90
 
         scope.launch {
-            _uiState.update { it.copy(busy = BusyState("Memproses HD ${engine.label}...")) }
+            _uiState.update { it.copy(busy = BusyState("Rata cetak & proses HD ${engine.label}...")) }
             try {
                 val updated = withContext(Dispatchers.Default) {
-                    val srcBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM)
+                    val srcBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(
+                        File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM
+                    )
                     val cropped = try {
                         ProcessingEngine.processGeometry(srcBmp, rot, quad, 0f, engine, maxOutDim = 2200)
                     } finally {
                         srcBmp.recycle()
                     }
                     try {
-                        val skew = ProcessingEngine.detectSkewAngle(cropped)
+                        val rect = ProcessingEngine.analyzeRectification(cropped)
                         val preset = if (ProcessingEngine.hasYellowPaperCast(cropped)) {
                             FilterPreset.MAGIC_COLOR
                         } else {
@@ -354,10 +530,12 @@ class ScannerController(private val appContext: Context) {
                         val next = page.copy(
                             rotation90 = rot,
                             cropQuad = quad,
-                            autoDeskewEnabled = abs(skew.angleDegrees) >= 0.1f,
-                            deskewAngle = skew.angleDegrees,
-                            detectedDeskewAngle = skew.angleDegrees,
-                            detectedDeskewConfidence = skew.confidence,
+                            rectifyQuad = rect.rectifyQuad,
+                            autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
+                            deskewAngle = rect.deskewAngleDeg,
+                            detectedDeskewAngle = rect.deskewAngleDeg,
+                            detectedDeskewConfidence = rect.confidence,
+                            deskewSummary = rect.summary,
                             enhanceParams = preset.defaultParams(),
                             revision = page.revision + 1
                         )
@@ -367,14 +545,9 @@ class ScannerController(private val appContext: Context) {
                         cropped.recycle()
                     }
                 }
-                _uiState.update { st ->
-                    st.copy(
-                        pages = st.pages.map { if (it.id == updated.id) updated else it },
-                        busy = null,
-                        cropConfirm = CropConfirmState()
-                    )
-                }
-                openEditor(updated.id)
+                updatePageInDocument(docId, updated)
+                _uiState.update { st -> st.copy(busy = null, cropConfirm = CropConfirmState()) }
+                openEditor(docId, updated.id)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(busy = null, toastMessage = "Gagal memproses potongan: ${e.message}")
@@ -384,29 +557,28 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun cancelCropConfirm() {
-        val pageId = _uiState.value.cropConfirm.pageId
-        if (pageId != null) {
-            deletePage(pageId)
+        val cc = _uiState.value.cropConfirm
+        val docId = cc.docId
+        val pageId = cc.pageId
+        if (docId != null && pageId != null) {
+            deletePage(docId, pageId)
         }
         _uiState.update {
             it.copy(
-                screen = Screen.Camera,
+                screen = Screen.Camera(docId),
                 cropConfirm = CropConfirmState()
             )
         }
     }
 
-    /**
-     * Imports full-resolution AI-cleaned pages returned by Google ML Kit Document Scanner.
-     * Automatically selects MAGIC_COLOR if yellow paper cast remains, else AI_CLARITY.
-     */
-    fun importMlKitPages(uris: List<Uri>) {
+    fun importMlKitPages(uris: List<Uri>, targetDocId: String? = null) {
         if (uris.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
             _uiState.update { it.copy(busy = BusyState("Mengimpor hasil AI lokal...", 0, uris.size)) }
             val imported = ArrayList<ScannedPage>(uris.size)
             try {
+                val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan AI"))
                 for ((i, uri) in uris.withIndex()) {
                     _uiState.update {
                         it.copy(busy = BusyState("Menyimpan halaman AI ${i + 1}/${uris.size}...", i + 1, uris.size))
@@ -416,20 +588,21 @@ class ScannerController(private val appContext: Context) {
                         val (rawW, rawH) = AndroidBitmapAdapter.preserveRawOrNormalizeUri(
                             appContext, uri, destFile, AndroidBitmapAdapter.MAX_RAW_DIM
                         )
-                        // ML Kit already perspective-crops & dewarps via on-device AI
                         buildInitialPage(destFile, rawW, rawH, detectEdges = false, fallbackQuad = null, engine = engine)
                     }
                     imported.add(page)
                 }
+                appendPagesToDocument(resolvedDocId, imported)
                 _uiState.update {
                     it.copy(
-                        pages = it.pages + imported,
                         busy = null,
                         toastMessage = "${imported.size} halaman AI lokal siap diedit"
                     )
                 }
                 if (imported.size == 1) {
-                    openEditor(imported.first().id)
+                    openEditor(resolvedDocId, imported.first().id)
+                } else {
+                    openDocument(resolvedDocId)
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -439,13 +612,14 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    fun importGalleryImages(uris: List<Uri>) {
+    fun importGalleryImages(uris: List<Uri>, targetDocId: String? = null) {
         if (uris.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
             _uiState.update { it.copy(busy = BusyState("Mengimpor foto resolusi penuh...", 0, uris.size)) }
             val imported = ArrayList<ScannedPage>(uris.size)
             try {
+                val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Galeri"))
                 for ((i, uri) in uris.withIndex()) {
                     _uiState.update {
                         it.copy(busy = BusyState("Memproses foto ${i + 1}/${uris.size}...", i + 1, uris.size))
@@ -459,15 +633,17 @@ class ScannerController(private val appContext: Context) {
                     }
                     imported.add(page)
                 }
+                appendPagesToDocument(resolvedDocId, imported)
                 _uiState.update {
                     it.copy(
-                        pages = it.pages + imported,
                         busy = null,
                         toastMessage = "${imported.size} gambar siap diedit"
                     )
                 }
                 if (imported.size == 1) {
-                    openEditor(imported.first().id)
+                    openEditor(resolvedDocId, imported.first().id)
+                } else {
+                    openDocument(resolvedDocId)
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -477,10 +653,13 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    fun importPdfUri(uri: Uri) {
+    fun importPdfUri(uri: Uri, targetDocId: String? = null) {
         scope.launch {
             _uiState.update { it.copy(busy = BusyState("Membuka file PDF...")) }
             try {
+                val displayName = withContext(Dispatchers.IO) {
+                    PdfIoManager.queryDisplayName(appContext, uri)
+                } ?: defaultDocTitle("PDF")
                 val files = withContext(Dispatchers.IO) {
                     PdfIoManager.importPdfPages(appContext, uri, pagesDir) { cur, total ->
                         _uiState.update {
@@ -488,7 +667,8 @@ class ScannerController(private val appContext: Context) {
                         }
                     }
                 }
-                importRenderedPdfFiles(files)
+                val resolvedDocId = ensureTargetDocument(targetDocId, displayName)
+                importRenderedPdfFiles(resolvedDocId, files)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(busy = null, toastMessage = "Gagal mengimpor PDF: ${e.message}")
@@ -508,7 +688,8 @@ class ScannerController(private val appContext: Context) {
                         }
                     }
                 }
-                importRenderedPdfFiles(files)
+                val docId = ensureTargetDocument(null, file.nameWithoutExtension)
+                importRenderedPdfFiles(docId, files)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(busy = null, toastMessage = "Gagal membuka PDF: ${e.message}")
@@ -517,12 +698,12 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    private suspend fun importRenderedPdfFiles(files: List<File>) {
+    private suspend fun importRenderedPdfFiles(docId: String, files: List<File>) {
         val engine = _uiState.value.engineMode
         val imported = ArrayList<ScannedPage>(files.size)
         for ((i, f) in files.withIndex()) {
             _uiState.update {
-                it.copy(busy = BusyState("Auto Deskew & Enhancer ${i + 1}/${files.size}...", i + 1, files.size))
+                it.copy(busy = BusyState("Rata Cetak & Enhancer ${i + 1}/${files.size}...", i + 1, files.size))
             }
             val page = withContext(Dispatchers.Default) {
                 val (rw, rh) = AndroidBitmapAdapter.readImageDimensions(f)
@@ -530,15 +711,17 @@ class ScannerController(private val appContext: Context) {
             }
             imported.add(page)
         }
+        appendPagesToDocument(docId, imported)
         _uiState.update {
             it.copy(
-                pages = it.pages + imported,
                 busy = null,
                 toastMessage = "${imported.size} halaman PDF diimpor"
             )
         }
         if (imported.size == 1) {
-            openEditor(imported.first().id)
+            openEditor(docId, imported.first().id)
+        } else {
+            openDocument(docId)
         }
     }
 
@@ -561,7 +744,7 @@ class ScannerController(private val appContext: Context) {
 
             val cropped = ProcessingEngine.processGeometry(workBmp, 0, cropQuad, 0f, engine, maxOutDim = 1800)
             try {
-                val skew = ProcessingEngine.detectSkewAngle(cropped)
+                val rect = ProcessingEngine.analyzeRectification(cropped)
                 val preset = if (ProcessingEngine.hasYellowPaperCast(cropped)) {
                     FilterPreset.MAGIC_COLOR
                 } else {
@@ -572,7 +755,16 @@ class ScannerController(private val appContext: Context) {
                 val thumbFile = File(thumbsDir, "thumb_${UUID.randomUUID()}.jpg")
                 val smallSrc = scaleDownIfNeeded(workBmp, 520)
                 val thumbBmp = try {
-                    ProcessingEngine.processFull(smallSrc, 0, cropQuad, skew.angleDegrees, params, engine, maxOutDim = 480)
+                    ProcessingEngine.processFull(
+                        source = smallSrc,
+                        rotation90 = 0,
+                        cropQuad = cropQuad,
+                        deskewAngle = rect.deskewAngleDeg,
+                        enhanceParams = params,
+                        mode = engine,
+                        maxOutDim = 480,
+                        rectifyQuad = rect.rectifyQuad
+                    )
                 } finally {
                     if (smallSrc !== workBmp) smallSrc.recycle()
                 }
@@ -586,10 +778,12 @@ class ScannerController(private val appContext: Context) {
                     sourceHeight = rawH,
                     rotation90 = 0,
                     cropQuad = cropQuad,
-                    autoDeskewEnabled = abs(skew.angleDegrees) >= 0.1f,
-                    deskewAngle = skew.angleDegrees,
-                    detectedDeskewAngle = skew.angleDegrees,
-                    detectedDeskewConfidence = skew.confidence,
+                    rectifyQuad = rect.rectifyQuad,
+                    autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
+                    deskewAngle = rect.deskewAngleDeg,
+                    detectedDeskewAngle = rect.deskewAngleDeg,
+                    detectedDeskewConfidence = rect.confidence,
+                    deskewSummary = rect.summary,
                     enhanceParams = params
                 )
             } finally {
@@ -601,91 +795,106 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun applyPreset(preset: FilterPreset) {
-        val page = currentEditorPage() ?: return
+        val (docId, page) = currentEditorPage() ?: return
         val newParams = preset.defaultParams()
-        updateCurrentPage(page.copy(enhanceParams = newParams, revision = page.revision + 1))
-        rerenderTwoTierEnhance(page.id, newParams)
+        updatePageInDocument(docId, page.copy(enhanceParams = newParams, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, newParams)
     }
 
     fun updateEnhanceParams(params: EnhanceParams) {
-        val page = currentEditorPage() ?: return
-        updateCurrentPage(page.copy(enhanceParams = params, revision = page.revision + 1))
-        rerenderTwoTierEnhance(page.id, params)
+        val (docId, page) = currentEditorPage() ?: return
+        updatePageInDocument(docId, page.copy(enhanceParams = params, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, params)
     }
 
     fun resetCurrentEnhanceParams() {
-        val page = currentEditorPage() ?: return
+        val (_, page) = currentEditorPage() ?: return
         updateEnhanceParams(page.enhanceParams.preset.defaultParams())
     }
 
     fun runAutoDeskewCurrent() {
-        val page = currentEditorPage() ?: return
+        val (docId, page) = currentEditorPage() ?: return
         val engine = _uiState.value.engineMode
         scope.launch {
             _uiState.update { it.copy(editor = it.editor.copy(isRendering = true)) }
             try {
-                val skew = withContext(Dispatchers.Default) {
+                val rect = withContext(Dispatchers.Default) {
                     val bmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(page.sourceFilePath), maxDim = 2000)
                     val cropped = try {
-                        ProcessingEngine.processGeometry(bmp, page.rotation90, page.cropQuad, 0f, engine, maxOutDim = 1600)
+                        ProcessingEngine.processGeometry(bmp, page.rotation90, page.cropQuad, 0f, engine, maxOutDim = 1800)
                     } finally {
                         bmp.recycle()
                     }
                     try {
-                        ProcessingEngine.detectSkewAngle(cropped)
+                        ProcessingEngine.analyzeRectification(cropped)
                     } finally {
                         cropped.recycle()
                     }
                 }
                 val updated = page.copy(
-                    autoDeskewEnabled = abs(skew.angleDegrees) >= 0.1f,
-                    deskewAngle = skew.angleDegrees,
-                    detectedDeskewAngle = skew.angleDegrees,
-                    detectedDeskewConfidence = skew.confidence,
+                    rectifyQuad = rect.rectifyQuad,
+                    autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
+                    deskewAngle = rect.deskewAngleDeg,
+                    detectedDeskewAngle = rect.deskewAngleDeg,
+                    detectedDeskewConfidence = rect.confidence,
+                    deskewSummary = rect.summary,
                     revision = page.revision + 1
                 )
-                updateCurrentPage(updated)
-                loadEditorPreview(updated, forceReloadSource = false)
-                val msg = if (abs(skew.angleDegrees) < 0.1f) {
-                    "Dokumen sudah lurus (0,0°)"
-                } else {
-                    "Auto Deskew selesai: ${formatAngle(skew.angleDegrees)}"
-                }
-                showToast(msg)
+                updatePageInDocument(docId, updated)
+                loadEditorPreview(docId, updated, forceReloadSource = false)
+                showToast(rect.summary)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         editor = it.editor.copy(isRendering = false),
-                        toastMessage = "Gagal Auto Deskew: ${e.message}"
+                        toastMessage = "Gagal Rata Cetak: ${e.message}"
                     )
                 }
             }
         }
     }
 
+    fun resetRectify2D() {
+        val (docId, page) = currentEditorPage() ?: return
+        val updated = page.copy(
+            rectifyQuad = null,
+            deskewAngle = 0f,
+            autoDeskewEnabled = false,
+            deskewSummary = "Manual",
+            revision = page.revision + 1
+        )
+        updatePageInDocument(docId, updated)
+        loadEditorPreview(docId, updated, forceReloadSource = false)
+        showToast("Rata 2D direset")
+    }
+
     fun setManualDeskewAngle(angleDeg: Float) {
-        val page = currentEditorPage() ?: return
+        val (docId, page) = currentEditorPage() ?: return
         val rounded = (angleDeg.coerceIn(-20f, 20f) * 10f).roundToInt() / 10f
         val updated = page.copy(
             deskewAngle = rounded,
             autoDeskewEnabled = false,
+            deskewSummary = if (page.rectifyQuad != null) "Rata 2D + Manual ${formatAngle(rounded)}" else "Manual ${formatAngle(rounded)}",
             revision = page.revision + 1
         )
-        updateCurrentPage(updated)
-        loadEditorPreview(updated, forceReloadSource = false)
+        updatePageInDocument(docId, updated)
+        loadEditorPreview(docId, updated, forceReloadSource = false)
     }
 
     fun rotate90(deltaDeg: Int) {
-        val page = currentEditorPage() ?: return
+        val (docId, page) = currentEditorPage() ?: return
         val nextRot = ((page.rotation90 + deltaDeg) % 360 + 360) % 360
         val updated = page.copy(
             rotation90 = nextRot,
             cropQuad = CropQuad.FULL,
+            rectifyQuad = null,
+            deskewAngle = 0f,
+            deskewSummary = "",
             revision = page.revision + 1
         )
-        updateCurrentPage(updated)
+        updatePageInDocument(docId, updated)
         _uiState.update { it.copy(editor = it.editor.copy(cropDraft = CropQuad.FULL)) }
-        loadEditorPreview(updated, forceReloadSource = false)
+        loadEditorPreview(docId, updated, forceReloadSource = false)
     }
 
     fun updateCropDraft(quad: CropQuad) {
@@ -704,7 +913,7 @@ class ScannerController(private val appContext: Context) {
                 showToast(if (detected.isFull()) "Batas penuh dipilih" else "Batas kertas terdeteksi")
             }
         } else {
-            val page = currentEditorPage() ?: return
+            val (_, page) = currentEditorPage() ?: return
             scope.launch {
                 val detected = withContext(Dispatchers.Default) {
                     val bmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(page.sourceFilePath), maxDim = 1400)
@@ -726,21 +935,28 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun applyCropDraft() {
-        val page = currentEditorPage() ?: return
+        val (docId, page) = currentEditorPage() ?: return
         val draft = _uiState.value.editor.cropDraft.clamped().ordered()
-        val updated = page.copy(cropQuad = draft, revision = page.revision + 1)
-        updateCurrentPage(updated)
+        val updated = page.copy(
+            cropQuad = draft,
+            rectifyQuad = null,
+            deskewAngle = 0f,
+            deskewSummary = "",
+            revision = page.revision + 1
+        )
+        updatePageInDocument(docId, updated)
         _uiState.update { it.copy(editor = it.editor.copy(activeTab = EditorTab.MAGIC_COLOR, cropDraft = draft)) }
-        loadEditorPreview(updated, forceReloadSource = false)
+        loadEditorPreview(docId, updated, forceReloadSource = false)
         showToast("Potongan diterapkan")
     }
 
     fun applyEnhanceToAllPages() {
-        val current = currentEditorPage() ?: return
+        val (docId, current) = currentEditorPage() ?: return
+        val doc = _uiState.value.findDocument(docId) ?: return
         val params = current.enhanceParams
         val engine = _uiState.value.engineMode
         scope.launch {
-            val pages = _uiState.value.pages
+            val pages = doc.pages
             _uiState.update { it.copy(busy = BusyState("Menerapkan filter ke semua halaman...", 0, pages.size)) }
             val updatedList = ArrayList<ScannedPage>(pages.size)
             for ((i, p) in pages.withIndex()) {
@@ -751,46 +967,53 @@ class ScannerController(private val appContext: Context) {
                 withContext(Dispatchers.Default) { regenerateThumbnailSync(next, engine) }
                 updatedList.add(next)
             }
-            _uiState.update {
-                it.copy(
-                    pages = updatedList,
+            val now = System.currentTimeMillis()
+            _uiState.update { st ->
+                st.copy(
+                    documents = st.documents.map { d ->
+                        if (d.id == docId) d.copy(pages = updatedList, updatedAtMillis = now) else d
+                    }.sortedByDescending { it.updatedAtMillis },
                     busy = null,
                     toastMessage = "${params.preset.label} diterapkan ke ${updatedList.size} halaman"
                 )
             }
+            persistDocuments()
         }
     }
 
-    fun autoDeskewAllPages() {
-        val pages = _uiState.value.pages
+    fun autoDeskewAllPages(docId: String) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val pages = doc.pages
         if (pages.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
-            _uiState.update { it.copy(busy = BusyState("Auto Deskew semua halaman...", 0, pages.size)) }
+            _uiState.update { it.copy(busy = BusyState("Rata Cetak semua halaman...", 0, pages.size)) }
             val updatedList = ArrayList<ScannedPage>(pages.size)
             var straightenedCount = 0
             for ((i, p) in pages.withIndex()) {
                 _uiState.update {
-                    it.copy(busy = BusyState("Meluruskan halaman ${i + 1}/${pages.size}...", i + 1, pages.size))
+                    it.copy(busy = BusyState("Meratakan halaman ${i + 1}/${pages.size}...", i + 1, pages.size))
                 }
                 val next = withContext(Dispatchers.Default) {
                     val bmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(p.sourceFilePath), maxDim = 2000)
                     val cropped = try {
-                        ProcessingEngine.processGeometry(bmp, p.rotation90, p.cropQuad, 0f, engine, maxOutDim = 1600)
+                        ProcessingEngine.processGeometry(bmp, p.rotation90, p.cropQuad, 0f, engine, maxOutDim = 1800)
                     } finally {
                         bmp.recycle()
                     }
-                    val skew = try {
-                        ProcessingEngine.detectSkewAngle(cropped)
+                    val rect = try {
+                        ProcessingEngine.analyzeRectification(cropped)
                     } finally {
                         cropped.recycle()
                     }
-                    if (abs(skew.angleDegrees) >= 0.2f) straightenedCount++
+                    if (rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.2f) straightenedCount++
                     val updated = p.copy(
-                        autoDeskewEnabled = abs(skew.angleDegrees) >= 0.1f,
-                        deskewAngle = skew.angleDegrees,
-                        detectedDeskewAngle = skew.angleDegrees,
-                        detectedDeskewConfidence = skew.confidence,
+                        rectifyQuad = rect.rectifyQuad,
+                        autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
+                        deskewAngle = rect.deskewAngleDeg,
+                        detectedDeskewAngle = rect.deskewAngleDeg,
+                        detectedDeskewConfidence = rect.confidence,
+                        deskewSummary = rect.summary,
                         revision = p.revision + 1
                     )
                     regenerateThumbnailSync(updated, engine)
@@ -798,18 +1021,23 @@ class ScannerController(private val appContext: Context) {
                 }
                 updatedList.add(next)
             }
-            _uiState.update {
-                it.copy(
-                    pages = updatedList,
+            val now = System.currentTimeMillis()
+            _uiState.update { st ->
+                st.copy(
+                    documents = st.documents.map { d ->
+                        if (d.id == docId) d.copy(pages = updatedList, updatedAtMillis = now) else d
+                    }.sortedByDescending { it.updatedAtMillis },
                     busy = null,
-                    toastMessage = "Auto Deskew selesai ($straightenedCount/${updatedList.size} halaman diluruskan)"
+                    toastMessage = "Rata Cetak selesai ($straightenedCount/${updatedList.size} halaman diratakan)"
                 )
             }
+            persistDocuments()
         }
     }
 
-    fun applyMagicColorAllPages() {
-        val pages = _uiState.value.pages
+    fun applyMagicColorAllPages(docId: String) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val pages = doc.pages
         if (pages.isEmpty()) return
         val magic = FilterPreset.MAGIC_COLOR.defaultParams()
         val engine = _uiState.value.engineMode
@@ -824,55 +1052,73 @@ class ScannerController(private val appContext: Context) {
                 withContext(Dispatchers.Default) { regenerateThumbnailSync(next, engine) }
                 updatedList.add(next)
             }
-            _uiState.update {
-                it.copy(
-                    pages = updatedList,
+            val now = System.currentTimeMillis()
+            _uiState.update { st ->
+                st.copy(
+                    documents = st.documents.map { d ->
+                        if (d.id == docId) d.copy(pages = updatedList, updatedAtMillis = now) else d
+                    }.sortedByDescending { it.updatedAtMillis },
                     busy = null,
                     toastMessage = "Magic Color diterapkan ke semua halaman"
                 )
             }
+            persistDocuments()
         }
     }
 
-    fun movePage(fromIndex: Int, toIndex: Int) {
-        val cur = _uiState.value.pages
+    fun movePage(docId: String, fromIndex: Int, toIndex: Int) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val cur = doc.pages
         if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return
         val mutable = cur.toMutableList()
         val item = mutable.removeAt(fromIndex)
         mutable.add(toIndex, item)
-        _uiState.update { it.copy(pages = mutable) }
+        val now = System.currentTimeMillis()
+        _uiState.update { st ->
+            st.copy(
+                documents = st.documents.map { d ->
+                    if (d.id == docId) d.copy(pages = mutable, updatedAtMillis = now) else d
+                }.sortedByDescending { it.updatedAtMillis }
+            )
+        }
+        persistDocuments()
     }
 
-    fun deletePage(pageId: String) {
-        val target = _uiState.value.pages.find { it.id == pageId } ?: return
+    fun deletePage(docId: String, pageId: String) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val target = doc.pages.find { it.id == pageId } ?: return
         runCatching { File(target.sourceFilePath).delete() }
         runCatching { File(target.thumbnailPath).delete() }
         if (cachedPageId == pageId) {
             clearPreviewCache()
         }
-        _uiState.update {
-            it.copy(
-                pages = it.pages.filterNot { p -> p.id == pageId },
-                screen = if ((it.screen as? Screen.Editor)?.pageId == pageId) Screen.Home else it.screen
+        val now = System.currentTimeMillis()
+        _uiState.update { st ->
+            st.copy(
+                documents = st.documents.map { d ->
+                    if (d.id == docId) d.copy(pages = d.pages.filterNot { p -> p.id == pageId }, updatedAtMillis = now) else d
+                }.sortedByDescending { it.updatedAtMillis },
+                screen = if ((st.screen as? Screen.Editor)?.pageId == pageId) Screen.DocumentDetail(docId) else st.screen
             )
         }
+        persistDocuments()
     }
 
-    fun clearAllPages() {
-        _uiState.value.pages.forEach { p ->
-            runCatching { File(p.sourceFilePath).delete() }
-            runCatching { File(p.thumbnailPath).delete() }
-        }
-        clearPreviewCache()
-        _uiState.update { it.copy(pages = emptyList(), toastMessage = "Semua halaman dihapus") }
-    }
-
-    fun openExportDialog() {
-        if (_uiState.value.pages.isEmpty()) {
+    fun openExportDialog(docId: String) {
+        val doc = _uiState.value.findDocument(docId) ?: return
+        if (doc.pages.isEmpty()) {
             showToast("Tambahkan minimal 1 halaman terlebih dahulu.")
             return
         }
-        _uiState.update { it.copy(exportDialog = ExportDialogState(visible = true)) }
+        _uiState.update {
+            it.copy(
+                exportDialog = ExportDialogState(
+                    visible = true,
+                    targetDocId = docId,
+                    suggestedFileName = doc.title
+                )
+            )
+        }
     }
 
     fun dismissExportDialog() {
@@ -881,7 +1127,9 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun exportPdf(options: PdfExportOptions) {
-        val pages = _uiState.value.pages
+        val docId = _uiState.value.exportDialog.targetDocId ?: return
+        val doc = _uiState.value.findDocument(docId) ?: return
+        val pages = doc.pages
         if (pages.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
@@ -910,12 +1158,17 @@ class ScannerController(private val appContext: Context) {
                     }
                 }
                 val list = withContext(Dispatchers.IO) { PdfIoManager.listExportedPdfs(appContext) }
-                _uiState.update {
-                    it.copy(
+                val now = System.currentTimeMillis()
+                _uiState.update { st ->
+                    st.copy(
+                        documents = st.documents.map { d ->
+                            if (d.id == docId) d.copy(lastExportedPdfName = info.displayName, updatedAtMillis = now) else d
+                        }.sortedByDescending { it.updatedAtMillis },
                         exportedPdfs = list,
-                        exportDialog = it.exportDialog.copy(exporting = false, result = info)
+                        exportDialog = st.exportDialog.copy(exporting = false, result = info)
                     )
                 }
+                persistDocuments()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -929,6 +1182,25 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
+    fun renameExportedPdf(info: ExportedPdfInfo, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            showToast("Nama file PDF tidak boleh kosong.")
+            return
+        }
+        scope.launch {
+            val renamed = withContext(Dispatchers.IO) {
+                PdfIoManager.renameExportedPdf(appContext, info, clean)
+            }
+            if (renamed != null) {
+                refreshExportedPdfs()
+                showToast("PDF diubah menjadi \"${renamed.displayName}\"")
+            } else {
+                showToast("Gagal mengubah nama file PDF")
+            }
+        }
+    }
+
     fun deleteExportedPdf(info: ExportedPdfInfo) {
         scope.launch {
             withContext(Dispatchers.IO) { info.file.delete() }
@@ -937,23 +1209,13 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    private fun currentEditorPage(): ScannedPage? {
-        val id = (_uiState.value.screen as? Screen.Editor)?.pageId ?: return null
-        return _uiState.value.pages.find { it.id == id }
+    private fun currentEditorPage(): Pair<String, ScannedPage>? {
+        val ed = _uiState.value.screen as? Screen.Editor ?: return null
+        val page = _uiState.value.findDocument(ed.docId)?.pages?.find { it.id == ed.pageId } ?: return null
+        return ed.docId to page
     }
 
-    private fun updateCurrentPage(updated: ScannedPage) {
-        _uiState.update { state ->
-            state.copy(pages = state.pages.map { if (it.id == updated.id) updated else it })
-        }
-    }
-
-    /**
-     * Two-tier HD Editor preview loader:
-     * Decodes from full raw resolution (up to 4200px), produces a razor-sharp 2200px HD
-     * post-crop geometry bitmap AND a fast 1000px geometry bitmap for smooth live slider dragging.
-     */
-    private fun loadEditorPreview(page: ScannedPage, forceReloadSource: Boolean) {
+    private fun loadEditorPreview(docId: String, page: ScannedPage, forceReloadSource: Boolean) {
         previewRenderJob?.cancel()
         enhanceFastJob?.cancel()
         enhanceHdJob?.cancel()
@@ -967,7 +1229,7 @@ class ScannerController(private val appContext: Context) {
             }
             try {
                 val rawKey = "${page.id}|rot=${page.rotation90}"
-                val geomKey = "$rawKey|crop=${page.cropQuad}|skew=${page.deskewAngle}|eng=$engine"
+                val geomKey = "$rawKey|crop=${page.cropQuad}|rect=${page.rectifyQuad}|skew=${page.deskewAngle}|eng=$engine"
 
                 val (rawBmp, hdGeom, hdEnhanced) = withContext(Dispatchers.Default) {
                     val needGeom = forceReloadSource ||
@@ -985,7 +1247,13 @@ class ScannerController(private val appContext: Context) {
                             val rawRotated = ProcessingEngine.rotate90Bitmap(fullRaw, page.rotation90)
                             val uiRaw = scaleDownIfNeeded(rawRotated, 1600)
                             val hd = ProcessingEngine.processGeometry(
-                                fullRaw, page.rotation90, page.cropQuad, page.deskewAngle, engine, maxOutDim = 2200
+                                source = fullRaw,
+                                rotation90 = page.rotation90,
+                                cropQuad = page.cropQuad,
+                                deskewAngle = page.deskewAngle,
+                                mode = engine,
+                                maxOutDim = 2200,
+                                rectifyQuad = page.rectifyQuad
                             )
                             val fast = scaleDownIfNeeded(hd, 1000)
 
@@ -1009,7 +1277,7 @@ class ScannerController(private val appContext: Context) {
                 }
 
                 _uiState.update { st ->
-                    if (st.editor.pageId == page.id) {
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
                         st.copy(
                             editor = st.editor.copy(
                                 rawRotatedBitmap = rawBmp,
@@ -1034,17 +1302,13 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    /**
-     * Immediate fast 1000px preview during slider drag, followed by a debounced
-     * 180ms full 2200px HD render so text snaps razor-sharp when the drag pauses.
-     */
-    private fun rerenderTwoTierEnhance(pageId: String, params: EnhanceParams) {
+    private fun rerenderTwoTierEnhance(docId: String, pageId: String, params: EnhanceParams) {
         val fastGeom = cachedFastGeometry
         val hdGeom = cachedHdGeometry
         val engine = _uiState.value.engineMode
         if (cachedPageId != pageId || fastGeom == null || hdGeom == null) {
-            val page = _uiState.value.pages.find { it.id == pageId } ?: return
-            loadEditorPreview(page, forceReloadSource = true)
+            val page = _uiState.value.findDocument(docId)?.pages?.find { it.id == pageId } ?: return
+            loadEditorPreview(docId, page, forceReloadSource = true)
             return
         }
 
@@ -1057,7 +1321,7 @@ class ScannerController(private val appContext: Context) {
                     ProcessingEngine.enhance(fastGeom, params, engine)
                 }
                 _uiState.update { st ->
-                    if (st.editor.pageId == pageId) {
+                    if (st.editor.docId == docId && st.editor.pageId == pageId) {
                         st.copy(
                             editor = st.editor.copy(
                                 processedBitmap = fastBmp,
@@ -1079,7 +1343,7 @@ class ScannerController(private val appContext: Context) {
                     ProcessingEngine.enhance(hdGeom, params, engine)
                 }
                 _uiState.update { st ->
-                    if (st.editor.pageId == pageId) {
+                    if (st.editor.docId == docId && st.editor.pageId == pageId) {
                         st.copy(
                             editor = st.editor.copy(
                                 processedBitmap = hdBmp,
@@ -1095,13 +1359,19 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    private fun flushThumbnail(pageId: String) {
-        val page = _uiState.value.pages.find { it.id == pageId } ?: return
+    private fun flushThumbnail(docId: String, pageId: String) {
+        val page = _uiState.value.findDocument(docId)?.pages?.find { it.id == pageId } ?: return
         val engine = _uiState.value.engineMode
         scope.launch(Dispatchers.Default) {
             runCatching { regenerateThumbnailSync(page, engine) }
             _uiState.update { st ->
-                st.copy(pages = st.pages.map { if (it.id == pageId) it.copy(revision = it.revision + 1) else it })
+                st.copy(
+                    documents = st.documents.map { d ->
+                        if (d.id == docId) {
+                            d.copy(pages = d.pages.map { if (it.id == pageId) it.copy(revision = it.revision + 1) else it })
+                        } else d
+                    }
+                )
             }
         }
     }
@@ -1118,7 +1388,8 @@ class ScannerController(private val appContext: Context) {
                 deskewAngle = page.deskewAngle,
                 enhanceParams = page.enhanceParams,
                 mode = engine,
-                maxOutDim = 480
+                maxOutDim = 480,
+                rectifyQuad = page.rectifyQuad
             )
         } finally {
             decoded.recycle()
@@ -1156,7 +1427,7 @@ class ScannerController(private val appContext: Context) {
 
     companion object {
         fun formatAngle(angle: Float): String {
-            val formatted = String.format(java.util.Locale.US, "%+.1f°", angle).replace('.', ',')
+            val formatted = String.format(Locale.US, "%+.1f°", angle).replace('.', ',')
             return if (abs(angle) < 0.05f) "0,0°" else formatted
         }
     }

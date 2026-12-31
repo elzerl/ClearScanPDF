@@ -67,11 +67,15 @@ fun ExportPdfDialog(
 ) {
     if (!state.visible) return
 
-    val defaultName = remember {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        "ClearScan_$stamp"
+    val defaultName = remember(state.visible, state.suggestedFileName) {
+        if (state.suggestedFileName.isNotBlank()) {
+            state.suggestedFileName
+        } else {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            "ClearScan_$stamp"
+        }
     }
-    var fileName by remember(state.visible) { mutableStateOf(defaultName) }
+    var fileName by remember(state.visible, state.suggestedFileName) { mutableStateOf(defaultName) }
     var selectedSize by remember(state.visible) { mutableStateOf(PdfPageSize.A4) }
     var selectedQuality by remember(state.visible) { mutableStateOf(PdfQuality.ULTRA_HD) }
 

@@ -12,14 +12,20 @@ object DocumentPipeline {
         source: ImageBuffer,
         rotation90: Int,
         cropQuad: CropQuad,
-        deskewAngle: Float
+        deskewAngle: Float,
+        rectifyQuad: CropQuad? = null
     ): ImageBuffer {
         val rotated = ImageOps.rotate90(source, rotation90)
         val cropped = PerspectiveWarper.warp(rotated, cropQuad)
-        return if (abs(deskewAngle) >= 0.1f) {
-            ImageOps.rotateWithEdgeClamp(cropped, deskewAngle)
+        val rectified = if (rectifyQuad != null) {
+            PerspectiveWarper.warpRectify(cropped, rectifyQuad)
         } else {
             cropped
+        }
+        return if (abs(deskewAngle) >= 0.1f) {
+            ImageOps.rotateWithEdgeClamp(rectified, deskewAngle)
+        } else {
+            rectified
         }
     }
 
@@ -28,9 +34,10 @@ object DocumentPipeline {
         rotation90: Int,
         cropQuad: CropQuad,
         deskewAngle: Float,
-        enhanceParams: EnhanceParams
+        enhanceParams: EnhanceParams,
+        rectifyQuad: CropQuad? = null
     ): ImageBuffer {
-        val geometry = processGeometry(source, rotation90, cropQuad, deskewAngle)
+        val geometry = processGeometry(source, rotation90, cropQuad, deskewAngle, rectifyQuad)
         return MagicColorProcessor.enhance(geometry, enhanceParams)
     }
 }

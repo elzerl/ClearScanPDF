@@ -117,6 +117,7 @@ private enum class CameraFlashState(val label: String) {
 fun CameraScreen(
     pages: List<ScannedPage>,
     engineMode: EngineMode,
+    targetDocumentTitle: String? = null,
     onCapture: (file: File, liveQuad: CropQuad?, singlePageMode: Boolean) -> Unit,
     onLaunchMlKit: () -> Unit,
     onPickGallery: () -> Unit,
@@ -564,20 +565,37 @@ fun CameraScreen(
                         }
                     }
 
-                    // Live detection status pill
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.58f),
+                    // Live detection status pill & target document badge
+                    Column(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 10.dp)
+                            .padding(top = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = if (liveQuad != null) "Kertas terdeteksi • Ketuk rana" else "Arahkan ke dokumen penuh",
-                            color = if (liveQuad != null) Color(0xFF5EEAD4) else Color.White.copy(alpha = 0.82f),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = TealPrimary.copy(alpha = 0.85f)
+                        ) {
+                            Text(
+                                text = if (!targetDocumentTitle.isNullOrBlank()) "Ke: $targetDocumentTitle" else "Dokumen Baru",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.58f)
+                        ) {
+                            Text(
+                                text = if (liveQuad != null) "Kertas terdeteksi • Ketuk rana" else "Arahkan ke dokumen penuh",
+                                color = if (liveQuad != null) Color(0xFF5EEAD4) else Color.White.copy(alpha = 0.82f),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
 
