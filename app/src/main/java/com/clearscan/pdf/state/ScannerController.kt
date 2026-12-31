@@ -165,13 +165,14 @@ class ScannerController(private val appContext: Context) {
                     buildInitialPage(destFile, buf, detectEdges = true)
                 }
                 _uiState.update {
+                    val cropNote = if (!page.cropQuad.isFull()) "Kertas terdeteksi otomatis • " else ""
                     val skewNote = if (abs(page.detectedDeskewAngle) >= 0.2f) {
                         " • Auto Deskew ${formatAngle(page.detectedDeskewAngle)}"
                     } else ""
                     it.copy(
                         pages = it.pages + page,
                         busy = null,
-                        toastMessage = "Halaman ditambahkan (Magic Color)$skewNote"
+                        toastMessage = "${cropNote}Magic Color$skewNote"
                     )
                 }
             } catch (e: Exception) {
@@ -700,11 +701,7 @@ class ScannerController(private val appContext: Context) {
                     if (cachedGeometryKey != geomKey || cachedGeometryBuffer == null) {
                         val cropped = PerspectiveWarper.warp(rawRotated, page.cropQuad)
                         cachedGeometryBuffer = if (abs(page.deskewAngle) >= 0.1f) {
-                            ImageOps.rotateWithFill(
-                                cropped,
-                                page.deskewAngle,
-                                ImageOps.estimatePaperFillColor(cropped)
-                            )
+                            ImageOps.rotateWithEdgeClamp(cropped, page.deskewAngle)
                         } else {
                             cropped
                         }

@@ -17,8 +17,7 @@ object DocumentPipeline {
         val rotated = ImageOps.rotate90(source, rotation90)
         val cropped = PerspectiveWarper.warp(rotated, cropQuad)
         return if (abs(deskewAngle) >= 0.1f) {
-            val fillColor = ImageOps.estimatePaperFillColor(cropped)
-            ImageOps.rotateWithFill(cropped, deskewAngle, fillColor)
+            ImageOps.rotateWithEdgeClamp(cropped, deskewAngle)
         } else {
             cropped
         }

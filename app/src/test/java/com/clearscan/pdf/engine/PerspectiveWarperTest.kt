@@ -90,4 +90,84 @@ class PerspectiveWarperTest {
         val fallback = DocumentEdgeDetector.detect(uniform)
         assertEquals(CropQuad.FULL, fallback)
     }
+
+    @Test
+    fun edgeDetectorCropsWhitePaperOffTexturedWoodDeskWithGlare() {
+        val w = 360
+        val h = 480
+        val pixels = IntArray(w * h)
+        // Golden-brown wood grain desk + glossy glare streak along the left
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val grain = kotlin.math.sin(x * 0.25 + kotlin.math.sin(y * 0.03) * 3.0) * 18.0
+                val fine = kotlin.math.sin(y * 0.09 + x * 0.02) * 8.0
+                val glare = if (x in 15..85 && y in 80..360) 45.0 * (1.0 - abs(x - 50) / 35.0) else 0.0
+                pixels[y * w + x] = rgb(
+                    (178 + grain + fine + glare).toInt(),
+                    (132 + grain * 0.8 + fine * 0.7 + glare * 0.9).toInt(),
+                    (66 + grain * 0.5 + fine * 0.5 + glare * 0.7).toInt()
+                )
+            }
+        }
+
+        // Trapezoid white/cream paper sheet (right edge close to border, slight tilt)
+        val tl = PointF2D(0.24f, 0.09f)
+        val tr = PointF2D(0.95f, 0.11f)
+        val br = PointF2D(0.97f, 0.88f)
+        val bl = PointF2D(0.18f, 0.86f)
+        val gt = CropQuad(tl, tr, br, bl)
+
+        fun cross(ax: Float, ay: Float, bx: Float, by: Float, px: Float, py: Float): Float {
+            return (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+        }
+
+        for (y in 0 until h) {
+            val ny = y.toFloat() / (h - 1)
+            for (x in 0 until w) {
+                val nx = x.toFloat() / (w - 1)
+                val inside = cross(tl.x, tl.y, tr.x, tr.y, nx, ny) >= 0f &&
+                    cross(tr.x, tr.y, br.x, br.y, nx, ny) >= 0f &&
+                    cross(br.x, br.y, bl.x, bl.y, nx, ny) >= 0f &&
+                    cross(bl.x, bl.y, tl.x, tl.y, nx, ny) >= 0f
+                if (inside) {
+                    val shade = 1f - 0.12f * (nx * 0.5f + ny * 0.5f)
+                    val isText = ny in 0.20f..0.78f && nx in 0.30f..0.86f && (y % 22 in 0..3) && (x % 38 < 29)
+                    val isClip = nx in 0.35f..0.38f && ny in 0.09f..0.15f
+                    pixels[y * w + x] = when {
+                        isText -> rgb(55, 52, 48)
+                        isClip -> rgb(90, 92, 95)
+                        else -> rgb((246 * shade).toInt(), (244 * shade).toInt(), (238 * shade).toInt())
+                    }
+                }
+            }
+        }
+
+        val detected = DocumentEdgeDetector.detect(ImageBuffer(w, h, pixels))
+        assertTrue("Expected auto-crop non-FULL on wooden desk: $detected", !detected.isFull())
+        assertTrue("TL error too large: got ${detected.topLeft}, expected ${gt.topLeft}",
+            abs(detected.topLeft.x - gt.topLeft.x) <= 0.06f && abs(detected.topLeft.y - gt.topLeft.y) <= 0.06f)
+        assertTrue("TR error too large: got ${detected.topRight}, expected ${gt.topRight}",
+            abs(detected.topRight.x - gt.topRight.x) <= 0.06f && abs(detected.topRight.y - gt.topRight.y) <= 0.06f)
+        assertTrue("BR error too large: got ${detected.bottomRight}, expected ${gt.bottomRight}",
+            abs(detected.bottomRight.x - gt.bottomRight.x) <= 0.06f && abs(detected.bottomRight.y - gt.bottomRight.y) <= 0.06f)
+        assertTrue("BL error too large: got ${detected.bottomLeft}, expected ${gt.bottomLeft}",
+            abs(detected.bottomLeft.x - gt.bottomLeft.x) <= 0.06f && abs(detected.bottomLeft.y - gt.bottomLeft.y) <= 0.06f)
+    }
+
+    @Test
+    fun edgeDetectorCropsYellowPaperOffDarkDesk() {
+        val w = 360
+        val h = 480
+        val pixels = IntArray(w * h) { rgb(38, 34, 30) }
+        for (y in 55 until 425) {
+            for (x in 45 until 315) {
+                val isText = y in 100..380 && x in 80..280 && (y % 20 in 0..3)
+                pixels[y * w + x] = if (isText) rgb(40, 36, 30) else rgb(232, 208, 142)
+            }
+        }
+        val detected = DocumentEdgeDetector.detect(ImageBuffer(w, h, pixels))
+        assertTrue("Expected non-FULL for yellow paper on dark desk: $detected", !detected.isFull())
+        assertTrue("TL.x near 45/359: ${detected.topLeft.x}", abs(detected.topLeft.x - 45f / 359f) <= 0.06f)
+        assertTrue("BR.x near 314/359: ${detected.bottomRight.x}", abs(detected.bottomRight.x - 314f / 359f) <= 0.06f)
+    }
 }

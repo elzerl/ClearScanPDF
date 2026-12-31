@@ -11,11 +11,11 @@ enum class FilterPreset(val label: String) {
 
 data class EnhanceParams(
     val preset: FilterPreset = FilterPreset.MAGIC_COLOR,
-    val paperWhiten: Float = 0.85f,
-    val brightness: Float = 0.08f,
+    val paperWhiten: Float = 0.92f,
+    val brightness: Float = 0.00f,
     val contrast: Float = 0.28f,
-    val inkDetail: Float = 0.45f,
-    val colorVibrance: Float = 0.65f
+    val inkDetail: Float = 0.50f,
+    val colorVibrance: Float = 0.60f
 )
 
 fun FilterPreset.defaultParams(): EnhanceParams = when (this) {
@@ -29,42 +29,42 @@ fun FilterPreset.defaultParams(): EnhanceParams = when (this) {
     )
     FilterPreset.MAGIC_COLOR -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.85f,
-        brightness = 0.08f,
+        paperWhiten = 0.92f,
+        brightness = 0.00f,
         contrast = 0.28f,
-        inkDetail = 0.45f,
-        colorVibrance = 0.65f
+        inkDetail = 0.50f,
+        colorVibrance = 0.60f
     )
     FilterPreset.WHITE_PAPER -> EnhanceParams(
         preset = this,
-        paperWhiten = 1.00f,
-        brightness = 0.14f,
-        contrast = 0.35f,
-        inkDetail = 0.55f,
+        paperWhiten = 0.95f,
+        brightness = 0.04f,
+        contrast = 0.30f,
+        inkDetail = 0.58f,
         colorVibrance = 0.45f
     )
     FilterPreset.LIGHTEN -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.60f,
-        brightness = 0.16f,
-        contrast = 0.12f,
-        inkDetail = 0.20f,
+        paperWhiten = 0.55f,
+        brightness = 0.08f,
+        contrast = 0.10f,
+        inkDetail = 0.25f,
         colorVibrance = 0.50f
     )
     FilterPreset.BW_DOCUMENT -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.95f,
-        brightness = 0.10f,
-        contrast = 0.50f,
-        inkDetail = 0.70f,
+        paperWhiten = 0.92f,
+        brightness = 0.00f,
+        contrast = 0.42f,
+        inkDetail = 0.65f,
         colorVibrance = 0.00f
     )
     FilterPreset.GRAYSCALE -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.85f,
-        brightness = 0.08f,
-        contrast = 0.25f,
-        inkDetail = 0.40f,
+        paperWhiten = 0.82f,
+        brightness = 0.00f,
+        contrast = 0.22f,
+        inkDetail = 0.45f,
         colorVibrance = 0.00f
     )
 }

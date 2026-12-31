@@ -83,7 +83,13 @@ class MainActivity : ComponentActivity() {
                         CameraScreen(
                             pages = state.pages,
                             onCapture = { controller.addCameraCaptureFile(it) },
-                            onDone = { controller.navigateHome() },
+                            onDone = {
+                                if (state.pages.size == 1) {
+                                    controller.openEditor(state.pages.first().id)
+                                } else {
+                                    controller.navigateHome()
+                                }
+                            },
                             onClose = { controller.navigateHome() },
                             onError = { controller.showToast(it) }
                         )

@@ -49,23 +49,19 @@ object MagicColorProcessor {
 
         val bg = if (whiten > 0.001f) estimateBackgroundField(src) else null
 
-        val whiteClip = (255f - whiten * 28f - brightness.coerceAtLeast(0f) * 30f).coerceIn(195f, 254f)
-        val blackClip = (inkDetail * 24f + contrast.coerceAtLeast(0f) * 28f).coerceIn(0f, 65f)
+        val whiteClip = (255f - whiten * 16f - brightness.coerceAtLeast(0f) * 16f).coerceIn(226f, 255f)
+        val blackClip = (inkDetail * 16f + contrast.coerceAtLeast(0f) * 18f).coerceIn(0f, 44f)
         val levelsScale = 255f / max(1f, whiteClip - blackClip)
 
-        val brightnessShift = brightness * 55f
-        val pivot = when (params.preset) {
-            FilterPreset.MAGIC_COLOR,
-            FilterPreset.WHITE_PAPER,
-            FilterPreset.BW_DOCUMENT -> 148f
-            else -> 128f
-        }
-        val contrastFactor = (1f + contrast * 1.4f).coerceIn(0.35f, 2.2f)
-        val inkGamma = 1f + inkDetail * 0.45f
+        val brightnessShift = brightness * 52f
+        val isDocMode = params.preset == FilterPreset.MAGIC_COLOR ||
+            params.preset == FilterPreset.WHITE_PAPER ||
+            params.preset == FilterPreset.BW_DOCUMENT ||
+            params.preset == FilterPreset.GRAYSCALE
         val satScale = vibrance * 2.0f
 
-        val bwCenter = 168f - brightness * 60f
-        val bwHalfWidth = 28f
+        val bwCenter = 202f - brightness * 65f
+        val bwHalfWidth = 24f
 
         val bgW = bg?.width ?: 1
         val bgH = bg?.height ?: 1
@@ -122,33 +118,45 @@ object MagicColorProcessor {
                     b = sb + (nb - sb) * whiten
                 }
 
-                // Stage B: Levels stretch cleans residual yellow paper grain & faint bleed-through
+                // Stage B: Gentle levels stretch cleans residual yellow tint without blowing out thin ink
                 if (whiten > 0.001f || blackClip > 0.5f) {
                     r = ((r - blackClip) * levelsScale).coerceIn(0f, 255f)
                     g = ((g - blackClip) * levelsScale).coerceIn(0f, 255f)
                     b = ((b - blackClip) * levelsScale).coerceIn(0f, 255f)
                 }
 
-                // Stage C: Brightness, document contrast, and ink shadow pull
-                r = ((r + brightnessShift) - pivot) * contrastFactor + pivot
-                g = ((g + brightnessShift) - pivot) * contrastFactor + pivot
-                b = ((b + brightnessShift) - pivot) * contrastFactor + pivot
+                // Stage C: Chroma-aware document contrast & ink shadow pull
+                // Neutral text/table borders get high pivot (238) + strong ink pull,
+                // while saturated blue signatures & red stamps stay vivid around pivot (148).
+                val chroma0 = max(r, max(g, b)) - min(r, min(g, b))
+                val neutralW = if (isDocMode) {
+                    1f - ((chroma0 - 45f) / 55f).coerceIn(0f, 1f)
+                } else 0f
+                val pivot = when {
+                    isDocMode -> 148f + (238f - 148f) * neutralW
+                    params.preset == FilterPreset.LIGHTEN -> 185f
+                    else -> 128f
+                }
+                val contrastFactor = if (isDocMode) {
+                    (1f + contrast * (1.2f + 0.8f * neutralW)).coerceIn(0.45f, 2.2f)
+                } else {
+                    (1f + contrast * 1.35f).coerceIn(0.45f, 2.0f)
+                }
 
-                r = r.coerceIn(0f, 255f)
-                g = g.coerceIn(0f, 255f)
-                b = b.coerceIn(0f, 255f)
+                r = (((r + brightnessShift) - pivot) * contrastFactor + pivot).coerceIn(0f, 255f)
+                g = (((g + brightnessShift) - pivot) * contrastFactor + pivot).coerceIn(0f, 255f)
+                b = (((b + brightnessShift) - pivot) * contrastFactor + pivot).coerceIn(0f, 255f)
 
                 if (inkDetail > 0.01f) {
-                    // Gently pull mid/dark ink down while anchoring bright paper at 255
                     val nr = r / 255f
                     val ng = g / 255f
                     val nb = b / 255f
                     val lumN = 0.299f * nr + 0.587f * ng + 0.114f * nb
-                    if (lumN < 0.88f) {
-                        val darkened = lumN.pow(inkGamma)
+                    if (lumN < 0.95f) {
+                        val effGamma = 1f + inkDetail * (0.15f + 1.35f * neutralW)
+                        val darkened = lumN.pow(effGamma)
                         val ratio = if (lumN > 0.001f) darkened / lumN else 0f
-                        // Blend out smoothly near 0.88 so paper stays spotless
-                        val blend = ((0.88f - lumN) / 0.22f).coerceIn(0f, 1f)
+                        val blend = ((0.95f - lumN) / 0.16f).coerceIn(0f, 1f)
                         val adj = 1f + (ratio - 1f) * blend
                         r = (r * adj).coerceIn(0f, 255f)
                         g = (g * adj).coerceIn(0f, 255f)
@@ -166,7 +174,7 @@ object MagicColorProcessor {
                         out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                     }
                     FilterPreset.GRAYSCALE -> {
-                        val v = if (lum > 246f) 255 else lum.roundToInt().coerceIn(0, 255)
+                        val v = if (lum > 243f) 255 else lum.roundToInt().coerceIn(0, 255)
                         out[rowOffset + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                     }
                     else -> {
@@ -189,7 +197,7 @@ object MagicColorProcessor {
                         val rr: Int
                         val gg: Int
                         val bb: Int
-                        if (whiten > 0.2f && finalLum > 246f && finalChroma < 18f) {
+                        if (whiten > 0.30f && finalLum > 243f && finalChroma < 16f) {
                             rr = 255
                             gg = 255
                             bb = 255
@@ -206,7 +214,7 @@ object MagicColorProcessor {
 
         // Stage D: Background-safe luminance unsharp mask for crisp text edges
         if (inkDetail > 0.15f && w >= 3 && h >= 3) {
-            val amount = (inkDetail - 0.15f) * 0.9f
+            val amount = (inkDetail - 0.15f) * 0.75f
             applyUnsharpMask(out, w, h, amount)
         }
 
@@ -263,9 +271,9 @@ object MagicColorProcessor {
         val dilB = FloatArray(n)
         dilateCoupledVertical(tmpScore, tmpR, tmpG, tmpB, dilR, dilG, dilB, bw, bh, radius)
 
-        val rField = blurAndClampBackground(dilR, tmpR, bw, bh, radius, max(40f, globalR * 0.58f))
-        val gField = blurAndClampBackground(dilG, tmpG, bw, bh, radius, max(40f, globalG * 0.58f))
-        val bField = blurAndClampBackground(dilB, tmpB, bw, bh, radius, max(40f, globalB * 0.58f))
+        val rField = blurAndClampBackground(dilR, tmpR, bw, bh, radius, max(40f, globalR * 0.55f))
+        val gField = blurAndClampBackground(dilG, tmpG, bw, bh, radius, max(40f, globalG * 0.55f))
+        val bField = blurAndClampBackground(dilB, tmpB, bw, bh, radius, max(40f, globalB * 0.55f))
 
         return BackgroundField(bw, bh, rField, gField, bField)
     }
@@ -440,7 +448,7 @@ object MagicColorProcessor {
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                if (lum >= 248f) continue
+                if (lum >= 246f) continue
 
                 val br = (tempR[ym + x] + 2 * tempR[idx] + tempR[yp + x]) shr 2
                 val bg = (tempG[ym + x] + 2 * tempG[idx] + tempG[yp + x]) shr 2

@@ -87,6 +87,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 private enum class CameraFlashState(val label: String) {
     AUTO("Auto"),
@@ -195,6 +196,16 @@ fun CameraScreen(
                         preview,
                         capture
                     )
+                    // Slight negative EV prevents bright paper on dark desks from blowing out
+                    val expState = cam.cameraInfo.exposureState
+                    if (expState.isExposureCompensationSupported) {
+                        val step = expState.exposureCompensationStep.toFloat()
+                        if (step > 0f) {
+                            val range = expState.exposureCompensationRange
+                            val targetIdx = (-0.35f / step).roundToInt().coerceIn(range.lower, range.upper)
+                            cam.cameraControl.setExposureCompensationIndex(targetIdx)
+                        }
+                    }
                     camera = cam
                     imageCapture = capture
                 }.onFailure { err ->
@@ -277,7 +288,7 @@ fun CameraScreen(
                 )
             }
         } else {
-            // Camera preview with tap-to-focus
+            // Camera preview with tap-to-focus & AE metering
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier
@@ -286,7 +297,10 @@ fun CameraScreen(
                         detectTapGestures { offset ->
                             val cam = camera ?: return@detectTapGestures
                             val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
-                            val action = FocusMeteringAction.Builder(point)
+                            val action = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            )
                                 .setAutoCancelDuration(3, TimeUnit.SECONDS)
                                 .build()
                             cam.cameraControl.startFocusAndMetering(action)
@@ -295,17 +309,34 @@ fun CameraScreen(
                     }
             )
 
-            // Alignment grid & focus reticle overlay
+            // Alignment grid, framing brackets & focus reticle overlay
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
                 if (showGrid) {
-                    val gridColor = Color.White.copy(alpha = 0.28f)
-                    val w = size.width
-                    val h = size.height
+                    val gridColor = Color.White.copy(alpha = 0.24f)
                     drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = 1.2f)
                     drawLine(gridColor, Offset(w * 2f / 3f, 0f), Offset(w * 2f / 3f, h), strokeWidth = 1.2f)
                     drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = 1.2f)
                     drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), strokeWidth = 1.2f)
                 }
+
+                // Subtle corner framing brackets encourage slight desk margin for clean auto-crop
+                val fx0 = w * 0.08f
+                val fx1 = w * 0.92f
+                val fy0 = h * 0.14f
+                val fy1 = h * 0.77f
+                val bracketLen = w * 0.08f
+                val bracketColor = EmeraldAccent.copy(alpha = 0.85f)
+                val sw = 5f
+                drawLine(bracketColor, Offset(fx0, fy0), Offset(fx0 + bracketLen, fy0), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx0, fy0), Offset(fx0, fy0 + bracketLen), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx1, fy0), Offset(fx1 - bracketLen, fy0), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx1, fy0), Offset(fx1, fy0 + bracketLen), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx0, fy1), Offset(fx0 + bracketLen, fy1), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx0, fy1), Offset(fx0, fy1 - bracketLen), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx1, fy1), Offset(fx1 - bracketLen, fy1), strokeWidth = sw)
+                drawLine(bracketColor, Offset(fx1, fy1), Offset(fx1, fy1 - bracketLen), strokeWidth = sw)
 
                 focusPoint?.let { pt ->
                     drawCircle(

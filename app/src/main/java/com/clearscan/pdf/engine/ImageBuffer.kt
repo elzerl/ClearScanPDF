@@ -218,6 +218,39 @@ object ImageOps {
         return ImageBuffer(w, h, dst)
     }
 
+    /**
+     * Rotates [src] clockwise by [angleDeg], clamping out-of-bounds samples to the
+     * nearest border pixel so local shadows blend seamlessly with zero corner wedges.
+     */
+    fun rotateWithEdgeClamp(src: ImageBuffer, angleDeg: Float): ImageBuffer {
+        if (kotlin.math.abs(angleDeg) < 0.05f) return src
+        val w = src.width
+        val h = src.height
+        val dst = IntArray(w * h)
+        val cx = (w - 1) * 0.5f
+        val cy = (h - 1) * 0.5f
+        val rad = Math.toRadians(angleDeg.toDouble())
+        val cosT = cos(rad).toFloat()
+        val sinT = sin(rad).toFloat()
+        val maxX = w - 1f
+        val maxY = h - 1f
+        val sPix = src.pixels
+
+        for (y in 0 until h) {
+            val dy = y - cy
+            val rowOffset = y * w
+            val baseX = cx + dy * sinT
+            val baseY = cy + dy * cosT
+            for (x in 0 until w) {
+                val dx = x - cx
+                val sx = (baseX + dx * cosT).coerceIn(0f, maxX)
+                val sy = (baseY - dx * sinT).coerceIn(0f, maxY)
+                dst[rowOffset + x] = sampleBilinear(sPix, w, h, sx, sy)
+            }
+        }
+        return ImageBuffer(w, h, dst)
+    }
+
     fun sampleBilinear(pixels: IntArray, w: Int, h: Int, sx: Float, sy: Float): Int {
         val x0 = floor(sx).toInt().coerceIn(0, w - 1)
         val y0 = floor(sy).toInt().coerceIn(0, h - 1)

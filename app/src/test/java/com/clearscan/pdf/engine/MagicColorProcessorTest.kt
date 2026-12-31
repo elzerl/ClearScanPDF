@@ -159,4 +159,54 @@ class MagicColorProcessorTest {
         val (gsr, _, _) = sampleAvgRgb(gs, 560, 760)
         assertTrue("Grayscale background should be pure white: $gsr", gsr >= 250f)
     }
+
+    @Test
+    fun magicColorPreservesThinTextAndTableBordersWithoutOverexposure() {
+        val w = 600
+        val h = 800
+        val pixels = IntArray(w * h) { rgb(238, 224, 175) }
+
+        // Thin gray text strokes RGB(150, 145, 130)
+        for (row in 0 until 8) {
+            val y = 140 + row * 40
+            for (x in 80 until 520) {
+                if (((x - 80) % 48) in 38..47) continue
+                pixels[y * w + x] = rgb(150, 145, 130)
+                pixels[(y + 1) * w + x] = rgb(150, 145, 130)
+                pixels[(y + 2) * w + x] = rgb(150, 145, 130)
+            }
+        }
+
+        // Faint table border RGB(185, 180, 165)
+        for (x in 80 until 520) {
+            pixels[520 * w + x] = rgb(185, 180, 165)
+            pixels[521 * w + x] = rgb(185, 180, 165)
+        }
+
+        val res = MagicColorProcessor.enhance(ImageBuffer(w, h, pixels), FilterPreset.MAGIC_COLOR.defaultParams())
+
+        val (pr, pg, pb) = sampleAvgRgb(res, 40, 40)
+        assertTrue("Paper should be white: ($pr, $pg, $pb)", pr >= 246f && pg >= 246f && pb >= 246f)
+        assertTrue("Paper should be neutral: |$pr - $pb|", abs(pr - pb) <= 5f)
+
+        // Sample directly on thin text row
+        var textLumSum = 0f
+        var textCnt = 0
+        for (x in 90 until 110) {
+            textLumSum += ImageOps.luminance(res.pixels[141 * w + x])
+            textCnt++
+        }
+        val textLum = textLumSum / textCnt
+        assertTrue("Thin gray text should darken clearly (<115), got $textLum", textLum < 115f)
+
+        // Sample directly on faint table border
+        var borderLumSum = 0f
+        var borderCnt = 0
+        for (x in 150 until 300) {
+            borderLumSum += ImageOps.luminance(res.pixels[520 * w + x])
+            borderCnt++
+        }
+        val borderLum = borderLumSum / borderCnt
+        assertTrue("Faint table border should stay visible (<175), got $borderLum", borderLum < 175f)
+    }
 }
