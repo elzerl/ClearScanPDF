@@ -1,0 +1,162 @@
+package com.clearscan.pdf.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class MagicColorProcessorTest {
+
+    private fun rgb(r: Int, g: Int, b: Int): Int {
+        return (0xFF shl 24) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+    }
+
+    private fun buildShadowedYellowDocument(w: Int = 600, h: Int = 800): ImageBuffer {
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            val ty = y.toFloat() / (h - 1)
+            for (x in 0 until w) {
+                val tx = x.toFloat() / (w - 1)
+                // Smooth shadow darkening toward bottom-right corner
+                val shadow = 1f - 0.22f * (tx * 0.55f + ty * 0.45f)
+                val r = (235f * shadow).toInt()
+                val g = (210f * shadow).toInt()
+                val b = (145f * shadow).toInt()
+                pixels[y * w + x] = rgb(r, g, b)
+            }
+        }
+
+        // Dark printed text block
+        for (row in 0 until 8) {
+            val yStart = 120 + row * 48
+            for (y in yStart until yStart + 10) {
+                for (x in 80 until 520) {
+                    // Word gaps
+                    if (((x - 80) % 72) in 58..71) continue
+                    pixels[y * w + x] = rgb(38, 34, 30)
+                }
+            }
+        }
+
+        // Blue pen signature patch
+        for (y in 560 until 595) {
+            for (x in 110 until 230) {
+                pixels[y * w + x] = rgb(30, 68, 185)
+            }
+        }
+
+        // Red stamp patch
+        for (y in 550 until 625) {
+            for (x in 380 until 455) {
+                pixels[y * w + x] = rgb(200, 42, 42)
+            }
+        }
+
+        return ImageBuffer(w, h, pixels)
+    }
+
+    private fun sampleAvgRgb(img: ImageBuffer, cx: Int, cy: Int, r: Int = 5): Triple<Float, Float, Float> {
+        var sr = 0f
+        var sg = 0f
+        var sb = 0f
+        var cnt = 0
+        for (y in (cy - r)..(cy + r)) {
+            for (x in (cx - r)..(cx + r)) {
+                val c = img.pixels[y * img.width + x]
+                sr += (c ushr 16) and 0xFF
+                sg += (c ushr 8) and 0xFF
+                sb += c and 0xFF
+                cnt++
+            }
+        }
+        return Triple(sr / cnt, sg / cnt, sb / cnt)
+    }
+
+    @Test
+    fun magicColorTurnsLitAndShadowedYellowPaperWhiteWhileKeepingInkAndColors() {
+        val src = buildShadowedYellowDocument()
+        val res = MagicColorProcessor.enhance(src, FilterPreset.MAGIC_COLOR.defaultParams())
+
+        // Lit yellow corner (top-left)
+        val (lr, lg, lb) = sampleAvgRgb(res, 40, 40)
+        assertTrue("Lit paper should be white: ($lr, $lg, $lb)", lr >= 245f && lg >= 245f && lb >= 245f)
+        assertTrue("Lit paper should be neutral: |$lr - $lb|", abs(lr - lb) <= 6f)
+
+        // Shadowed yellow corner (bottom-right)
+        val (sr, sg, sb) = sampleAvgRgb(res, 560, 760)
+        assertTrue("Shadowed paper should be white: ($sr, $sg, $sb)", sr >= 245f && sg >= 245f && sb >= 245f)
+        assertTrue("Shadowed paper should be neutral: |$sr - $sb|", abs(sr - sb) <= 6f)
+
+        // Dark printed text
+        val (tr, tg, tb) = sampleAvgRgb(res, 100, 125, r = 2)
+        val textLum = 0.299f * tr + 0.587f * tg + 0.114f * tb
+        assertTrue("Text should stay dark: lum=$textLum ($tr,$tg,$tb)", textLum < 80f)
+
+        // Blue pen
+        val (br, _, bb) = sampleAvgRgb(res, 170, 577)
+        assertTrue("Blue pen should remain blue: ($br, $bb)", bb > br + 50f)
+
+        // Red stamp
+        val (rr, _, rb) = sampleAvgRgb(res, 417, 587)
+        assertTrue("Red stamp should remain red: ($rr, $rb)", rr > rb + 50f)
+    }
+
+    @Test
+    fun whitePaperPresetProducesSpotlessWhiteBackground() {
+        val src = buildShadowedYellowDocument()
+        val res = MagicColorProcessor.enhance(src, FilterPreset.WHITE_PAPER.defaultParams())
+        val (lr, lg, lb) = sampleAvgRgb(res, 40, 40)
+        val (sr, sg, sb) = sampleAvgRgb(res, 560, 760)
+        assertTrue("Top-left should be pure white: ($lr,$lg,$lb)", lr >= 250f && lg >= 250f && lb >= 250f)
+        assertTrue("Bottom-right should be pure white: ($sr,$sg,$sb)", sr >= 250f && sg >= 250f && sb >= 250f)
+    }
+
+    @Test
+    fun paperWhitenZeroPreservesYellowWhileOneWhitens() {
+        val src = buildShadowedYellowDocument()
+        val zeroParams = EnhanceParams(
+            preset = FilterPreset.ORIGINAL,
+            paperWhiten = 0f,
+            brightness = 0f,
+            contrast = 0f,
+            inkDetail = 0f,
+            colorVibrance = 0.5f
+        )
+        val unwhitened = MagicColorProcessor.enhance(src, zeroParams)
+        val (yr, _, yb) = sampleAvgRgb(unwhitened, 40, 40)
+        assertTrue("With whiten=0, yellow tint should persist: R=$yr B=$yb", yr - yb > 60f)
+
+        val whitened = MagicColorProcessor.enhance(src, zeroParams.copy(paperWhiten = 1f))
+        val (wr, wg, wb) = sampleAvgRgb(whitened, 40, 40)
+        assertTrue("With whiten=1, yellow tint should be removed: ($wr,$wg,$wb)", wr >= 245f && wg >= 245f && wb >= 245f)
+    }
+
+    @Test
+    fun bwAndGrayscaleOutputNeutralChannelsWithWhiteBackground() {
+        val src = buildShadowedYellowDocument()
+
+        val bw = MagicColorProcessor.enhance(src, FilterPreset.BW_DOCUMENT.defaultParams())
+        for (i in 0 until bw.pixels.size step 37) {
+            val c = bw.pixels[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            assertEquals("BW pixel R==G", r, g)
+            assertEquals("BW pixel G==B", g, b)
+        }
+        val (bwr, _, _) = sampleAvgRgb(bw, 560, 760)
+        assertTrue("BW background should be pure white: $bwr", bwr >= 254f)
+
+        val gs = MagicColorProcessor.enhance(src, FilterPreset.GRAYSCALE.defaultParams())
+        for (i in 0 until gs.pixels.size step 37) {
+            val c = gs.pixels[i]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            assertEquals("Gray pixel R==G", r, g)
+            assertEquals("Gray pixel G==B", g, b)
+        }
+        val (gsr, _, _) = sampleAvgRgb(gs, 560, 760)
+        assertTrue("Grayscale background should be pure white: $gsr", gsr >= 250f)
+    }
+}

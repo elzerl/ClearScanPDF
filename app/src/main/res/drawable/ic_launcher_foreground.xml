@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document shadow -->
+    <path
+        android:fillAlpha="0.18"
+        android:fillColor="#042F2E"
+        android:pathData="M34,27h30l14,14v42c0,3.3 -2.7,6 -6,6H34c-3.3,0 -6,-2.7 -6,-6V33c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Yellowed paper top half -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M32,23h29l14,14v21H26V29c0,-3.3 2.7,-6 6,-6z" />
+    <!-- Pure white scanned bottom half -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,56h49v24c0,3.3 -2.7,6 -6,6H32c-3.3,0 -6,-2.7 -6,-6V56z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M61,23v10c0,2.2 1.8,4 4,4h10z" />
+    <!-- Text lines (top, yellowed) -->
+    <path
+        android:fillColor="#92400E"
+        android:fillAlpha="0.55"
+        android:pathData="M34,36h19v3.2h-19zM34,44h32v3.2h-32z" />
+    <!-- Text lines (bottom, crisp dark ink) -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M34,63h32v3.2h-32zM34,71h26v3.2h-26zM34,79h18v3h-18z" />
+    <!-- Magic scan beam -->
+    <path
+        android:fillColor="#2DD4BF"
+        android:pathData="M21,54h59c1.1,0 2,0.9 2,2s-0.9,2 -2,2H21c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2z" />
+    <!-- Sparkle -->
+    <path
+        android:fillColor="#FEF08A"
+        android:pathData="M78,42l2.1,5.4L85.5,49.5l-5.4,2.1L78,57l-2.1,-5.4L70.5,49.5l5.4,-2.1z" />
+</vector>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document body silhouette inside safe 66dp center zone (21..87) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.92"
+        android:pathData="M34,27h25l12,12v14H29V32c0,-2.8 2.2,-5 5,-5z" />
+    <!-- Bottom scanned page half -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M29,59h42v17c0,2.8 -2.2,5 -5,5H34c-2.8,0 -5,-2.2 -5,-5V59z" />
+    <!-- Horizontal scan beam -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,54.5h52c1.1,0 2,0.9 2,2s-0.9,2 -2,2H24c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2z" />
+    <!-- Sparkle accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M75,40l1.8,4.6L81.4,46.4l-4.6,1.8L75,52.8l-1.8,-4.6l-4.6,-1.8l4.6,-1.8z" />
+</vector>

@@ -1,0 +1,360 @@
+package com.clearscan.pdf.io
+
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import com.clearscan.pdf.engine.DocumentPipeline
+import com.clearscan.pdf.io.AndroidBitmapAdapter.toBitmap
+import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
+import com.clearscan.pdf.state.ScannedPage
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
+    A4("A4", 595, 842),
+    AUTO_FIT("Sesuai Asli", 0, 0),
+    LETTER("Letter", 612, 792),
+    LEGAL("Legal", 612, 1008)
+}
+
+enum class PdfQuality(val label: String, val maxDimPx: Int, val jpegQuality: Int) {
+    HIGH("Tinggi", 2200, 90),
+    MEDIUM("Sedang", 1650, 80),
+    COMPACT("Hemat", 1200, 68)
+}
+
+data class PdfExportOptions(
+    val fileName: String,
+    val pageSize: PdfPageSize = PdfPageSize.A4,
+    val quality: PdfQuality = PdfQuality.HIGH
+)
+
+data class ExportedPdfInfo(
+    val file: File,
+    val displayName: String,
+    val pageCount: Int,
+    val sizeBytes: Long,
+    val savedToDownloads: Boolean,
+    val createdAtMillis: Long
+)
+
+object PdfIoManager {
+
+    private const val EXPORTS_DIR = "exports"
+    private const val DOWNLOADS_SUBFOLDER = "ClearScanPDF"
+
+    fun exportsDir(context: Context): File = File(context.filesDir, EXPORTS_DIR).apply { mkdirs() }
+
+    /**
+     * Renders every page of [pdfUri] sequentially onto a pure-white background bitmap
+     * and saves each as a high-quality JPEG inside [destDir].
+     */
+    fun importPdfPages(
+        context: Context,
+        pdfUri: Uri,
+        destDir: File,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<File> {
+        destDir.mkdirs()
+        val tempPdf = File(context.cacheDir, "import_${UUID.randomUUID()}.pdf")
+        try {
+            context.contentResolver.openInputStream(pdfUri)?.use { input ->
+                FileOutputStream(tempPdf).use { output -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Tidak dapat membuka file PDF.")
+            return renderPdfFileToJpegs(tempPdf, destDir, onProgress)
+        } finally {
+            tempPdf.delete()
+        }
+    }
+
+    fun importPdfFilePages(
+        pdfFile: File,
+        destDir: File,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<File> {
+        destDir.mkdirs()
+        return renderPdfFileToJpegs(pdfFile, destDir, onProgress)
+    }
+
+    private fun renderPdfFileToJpegs(
+        pdfFile: File,
+        destDir: File,
+        onProgress: (current: Int, total: Int) -> Unit
+    ): List<File> {
+        val result = ArrayList<File>()
+        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val count = renderer.pageCount
+                if (count <= 0) throw IllegalStateException("File PDF tidak memiliki halaman.")
+
+                val maxDim = 2000
+                for (i in 0 until count) {
+                    onProgress(i + 1, count)
+                    renderer.openPage(i).use { page ->
+                        val longest = max(page.width, page.height).coerceAtLeast(1)
+                        val scale = maxDim.toFloat() / longest.toFloat()
+                        val bmpW = max(1, (page.width * scale).roundToInt())
+                        val bmpH = max(1, (page.height * scale).roundToInt())
+
+                        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        try {
+                            // Fill pure white first because PDF pages often have transparent backgrounds
+                            val canvas = Canvas(bitmap)
+                            canvas.drawColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+
+                            val outFile = File(destDir, "page_${UUID.randomUUID()}.jpg")
+                            AndroidBitmapAdapter.saveJpeg(bitmap, outFile, quality = 95)
+                            result.add(outFile)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Exports [pages] one by one to keep memory usage bounded, writes into internal
+     * exports directory, and copies to public Downloads/ClearScanPDF on Android 10+.
+     */
+    fun exportPdf(
+        context: Context,
+        pages: List<ScannedPage>,
+        options: PdfExportOptions,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): ExportedPdfInfo {
+        require(pages.isNotEmpty()) { "Belum ada halaman untuk diekspor." }
+
+        val safeBase = sanitizeFileName(options.fileName)
+        val finalName = if (safeBase.endsWith(".pdf", ignoreCase = true)) safeBase else "$safeBase.pdf"
+        val outFile = uniqueFile(exportsDir(context), finalName)
+
+        val document = PdfDocument()
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        try {
+            pages.forEachIndexed { index, page ->
+                onProgress(index + 1, pages.size)
+
+                val sourceFile = File(page.sourceFilePath)
+                val sourceBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(sourceFile, options.quality.maxDimPx)
+                val srcBuf = sourceBmp.toImageBuffer()
+                sourceBmp.recycle()
+
+                val processedBuf = DocumentPipeline.processFull(
+                    source = srcBuf,
+                    rotation90 = page.rotation90,
+                    cropQuad = page.cropQuad,
+                    deskewAngle = page.deskewAngle,
+                    enhanceParams = page.enhanceParams
+                )
+
+                val processedBmp = processedBuf.toBitmap()
+                // Recompress through JPEG to keep PDF size compact while staying crisp
+                val baos = ByteArrayOutputStream()
+                processedBmp.compress(Bitmap.CompressFormat.JPEG, options.quality.jpegQuality, baos)
+                processedBmp.recycle()
+                val jpegBytes = baos.toByteArray()
+
+                val compactBmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+                    ?: throw IllegalStateException("Gagal mengompres halaman ${index + 1}.")
+
+                try {
+                    val imgW = compactBmp.width
+                    val imgH = compactBmp.height
+
+                    val (pageW, pageH) = when (options.pageSize) {
+                        PdfPageSize.AUTO_FIT -> {
+                            val longSide = 842f
+                            val scale = longSide / max(imgW, imgH).toFloat()
+                            max(200, (imgW * scale).roundToInt()) to max(200, (imgH * scale).roundToInt())
+                        }
+                        else -> {
+                            if (imgW > imgH) {
+                                options.pageSize.heightPt to options.pageSize.widthPt
+                            } else {
+                                options.pageSize.widthPt to options.pageSize.heightPt
+                            }
+                        }
+                    }
+
+                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
+                    val pdfPage = document.startPage(pageInfo)
+                    val canvas = pdfPage.canvas
+                    canvas.drawColor(Color.WHITE)
+
+                    val margin = if (options.pageSize == PdfPageSize.AUTO_FIT) 0f else 18f
+                    val availW = (pageW - margin * 2f).coerceAtLeast(1f)
+                    val availH = (pageH - margin * 2f).coerceAtLeast(1f)
+                    val fitScale = min(availW / imgW.toFloat(), availH / imgH.toFloat())
+                    val drawW = imgW * fitScale
+                    val drawH = imgH * fitScale
+                    val left = (pageW - drawW) * 0.5f
+                    val top = (pageH - drawH) * 0.5f
+
+                    canvas.drawBitmap(compactBmp, null, RectF(left, top, left + drawW, top + drawH), drawPaint)
+                    document.finishPage(pdfPage)
+                } finally {
+                    compactBmp.recycle()
+                }
+            }
+
+            FileOutputStream(outFile).use { fos -> document.writeTo(fos) }
+        } finally {
+            document.close()
+        }
+
+        val savedToDownloads = copyToPublicDownloads(context, outFile, outFile.name)
+
+        return ExportedPdfInfo(
+            file = outFile,
+            displayName = outFile.name,
+            pageCount = pages.size,
+            sizeBytes = outFile.length(),
+            savedToDownloads = savedToDownloads,
+            createdAtMillis = outFile.lastModified()
+        )
+    }
+
+    fun listExportedPdfs(context: Context): List<ExportedPdfInfo> {
+        val dir = exportsDir(context)
+        val files = dir.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
+            ?: return emptyList()
+        return files
+            .sortedByDescending { it.lastModified() }
+            .map { file ->
+                ExportedPdfInfo(
+                    file = file,
+                    displayName = file.name,
+                    pageCount = readPageCount(file),
+                    sizeBytes = file.length(),
+                    savedToDownloads = true,
+                    createdAtMillis = file.lastModified()
+                )
+            }
+    }
+
+    private fun readPageCount(file: File): Int {
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { it.pageCount }
+            }
+        }.getOrDefault(0)
+    }
+
+    fun sharePdf(context: Context, file: File) {
+        if (!file.exists()) {
+            Toast.makeText(context, "File PDF tidak ditemukan.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.nameWithoutExtension)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Bagikan PDF")
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Tidak ada aplikasi untuk membagikan PDF.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openPdf(context: Context, file: File) {
+        if (!file.exists()) {
+            Toast.makeText(context, "File PDF tidak ditemukan.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NO_HISTORY)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Pasang aplikasi pembaca PDF untuk membuka file ini.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun copyToPublicDownloads(context: Context, src: File, displayName: String): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOADS_SUBFOLDER")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return false
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(src).use { input -> input.copyTo(out) }
+                } ?: return false
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val targetDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    DOWNLOADS_SUBFOLDER
+                ).apply { mkdirs() }
+                val target = uniqueFile(targetDir, displayName)
+                src.copyTo(target, overwrite = true)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.trim()
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('_')
+        return cleaned.ifEmpty { "ClearScan_${System.currentTimeMillis()}" }
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        val candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var counter = 1
+        while (true) {
+            val next = File(dir, "${base}_$counter$ext")
+            if (!next.exists()) return next
+            counter++
+        }
+    }
+}
