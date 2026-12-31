@@ -75,6 +75,30 @@ data class CropQuad(
 
     fun asList(): List<PointF2D> = listOf(topLeft, topRight, bottomRight, bottomLeft)
 
+    /**
+     * Translates both endpoints of the specified edge ([edgeIndex]: 0=top, 1=right,
+     * 2=bottom, 3=left) by ([dx], [dy]), clamping cleanly into [0f, 1f].
+     */
+    fun moveEdgeMidpoint(edgeIndex: Int, dx: Float, dy: Float): CropQuad = when (edgeIndex) {
+        0 -> copy(
+            topLeft = PointF2D((topLeft.x + dx).coerceIn(0f, 1f), (topLeft.y + dy).coerceIn(0f, 1f)),
+            topRight = PointF2D((topRight.x + dx).coerceIn(0f, 1f), (topRight.y + dy).coerceIn(0f, 1f))
+        )
+        1 -> copy(
+            topRight = PointF2D((topRight.x + dx).coerceIn(0f, 1f), (topRight.y + dy).coerceIn(0f, 1f)),
+            bottomRight = PointF2D((bottomRight.x + dx).coerceIn(0f, 1f), (bottomRight.y + dy).coerceIn(0f, 1f))
+        )
+        2 -> copy(
+            bottomRight = PointF2D((bottomRight.x + dx).coerceIn(0f, 1f), (bottomRight.y + dy).coerceIn(0f, 1f)),
+            bottomLeft = PointF2D((bottomLeft.x + dx).coerceIn(0f, 1f), (bottomLeft.y + dy).coerceIn(0f, 1f))
+        )
+        3 -> copy(
+            bottomLeft = PointF2D((bottomLeft.x + dx).coerceIn(0f, 1f), (bottomLeft.y + dy).coerceIn(0f, 1f)),
+            topLeft = PointF2D((topLeft.x + dx).coerceIn(0f, 1f), (topLeft.y + dy).coerceIn(0f, 1f))
+        )
+        else -> this
+    }
+
     companion object {
         val FULL = CropQuad(
             topLeft = PointF2D(0f, 0f),

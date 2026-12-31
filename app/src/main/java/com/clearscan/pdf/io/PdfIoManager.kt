@@ -19,9 +19,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.FileProvider
-import com.clearscan.pdf.engine.DocumentPipeline
-import com.clearscan.pdf.io.AndroidBitmapAdapter.toBitmap
-import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
+import com.clearscan.pdf.engine.EngineMode
+import com.clearscan.pdf.engine.ProcessingEngine
 import com.clearscan.pdf.state.ScannedPage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -40,15 +39,16 @@ enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
 }
 
 enum class PdfQuality(val label: String, val maxDimPx: Int, val jpegQuality: Int) {
-    HIGH("Tinggi", 2200, 90),
-    MEDIUM("Sedang", 1650, 80),
-    COMPACT("Hemat", 1200, 68)
+    ULTRA_HD("Ultra HD", 3600, 95),
+    HIGH("Tinggi", 2400, 90),
+    MEDIUM("Sedang", 1800, 82),
+    COMPACT("Hemat", 1200, 70)
 }
 
 data class PdfExportOptions(
     val fileName: String,
     val pageSize: PdfPageSize = PdfPageSize.A4,
-    val quality: PdfQuality = PdfQuality.HIGH
+    val quality: PdfQuality = PdfQuality.ULTRA_HD
 )
 
 data class ExportedPdfInfo(
@@ -69,7 +69,7 @@ object PdfIoManager {
 
     /**
      * Renders every page of [pdfUri] sequentially onto a pure-white background bitmap
-     * and saves each as a high-quality JPEG inside [destDir].
+     * at high resolution (max 2800px) and saves each as a high-quality JPEG inside [destDir].
      */
     fun importPdfPages(
         context: Context,
@@ -109,7 +109,7 @@ object PdfIoManager {
                 val count = renderer.pageCount
                 if (count <= 0) throw IllegalStateException("File PDF tidak memiliki halaman.")
 
-                val maxDim = 2000
+                val maxDim = 2800
                 for (i in 0 until count) {
                     onProgress(i + 1, count)
                     renderer.openPage(i).use { page ->
@@ -120,13 +120,12 @@ object PdfIoManager {
 
                         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                         try {
-                            // Fill pure white first because PDF pages often have transparent backgrounds
                             val canvas = Canvas(bitmap)
                             canvas.drawColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
                             val outFile = File(destDir, "page_${UUID.randomUUID()}.jpg")
-                            AndroidBitmapAdapter.saveJpeg(bitmap, outFile, quality = 95)
+                            AndroidBitmapAdapter.saveJpeg(bitmap, outFile, quality = 96)
                             result.add(outFile)
                         } finally {
                             bitmap.recycle()
@@ -139,13 +138,15 @@ object PdfIoManager {
     }
 
     /**
-     * Exports [pages] one by one to keep memory usage bounded, writes into internal
-     * exports directory, and copies to public Downloads/ClearScanPDF on Android 10+.
+     * Exports [pages] one by one from full raw source resolution via [ProcessingEngine]
+     * (native OpenCV INTER_CUBIC when enabled), writes to internal exports dir, and copies
+     * to public Downloads/ClearScanPDF on Android 10+.
      */
     fun exportPdf(
         context: Context,
         pages: List<ScannedPage>,
         options: PdfExportOptions,
+        engineMode: EngineMode = EngineMode.OPENCV_AI_HD,
         onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
     ): ExportedPdfInfo {
         require(pages.isNotEmpty()) { "Belum ada halaman untuk diekspor." }
@@ -162,20 +163,25 @@ object PdfIoManager {
                 onProgress(index + 1, pages.size)
 
                 val sourceFile = File(page.sourceFilePath)
-                val sourceBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(sourceFile, options.quality.maxDimPx)
-                val srcBuf = sourceBmp.toImageBuffer()
-                sourceBmp.recycle()
-
-                val processedBuf = DocumentPipeline.processFull(
-                    source = srcBuf,
-                    rotation90 = page.rotation90,
-                    cropQuad = page.cropQuad,
-                    deskewAngle = page.deskewAngle,
-                    enhanceParams = page.enhanceParams
+                val sourceBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(
+                    sourceFile,
+                    maxDim = max(AndroidBitmapAdapter.MAX_RAW_DIM, options.quality.maxDimPx)
                 )
 
-                val processedBmp = processedBuf.toBitmap()
-                // Recompress through JPEG to keep PDF size compact while staying crisp
+                val processedBmp = try {
+                    ProcessingEngine.processFull(
+                        source = sourceBmp,
+                        rotation90 = page.rotation90,
+                        cropQuad = page.cropQuad,
+                        deskewAngle = page.deskewAngle,
+                        enhanceParams = page.enhanceParams,
+                        mode = engineMode,
+                        maxOutDim = options.quality.maxDimPx
+                    )
+                } finally {
+                    sourceBmp.recycle()
+                }
+
                 val baos = ByteArrayOutputStream()
                 processedBmp.compress(Bitmap.CompressFormat.JPEG, options.quality.jpegQuality, baos)
                 processedBmp.recycle()

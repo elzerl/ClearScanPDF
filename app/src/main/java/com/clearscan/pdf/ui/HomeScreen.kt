@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.R
+import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.io.ExportedPdfInfo
 import com.clearscan.pdf.state.BusyState
 import com.clearscan.pdf.state.ScannedPage
@@ -107,8 +108,11 @@ import kotlin.math.abs
 fun HomeScreen(
     pages: List<ScannedPage>,
     exportedPdfs: List<ExportedPdfInfo>,
+    engineMode: EngineMode,
     busy: BusyState?,
+    onToggleEngine: () -> Unit,
     onOpenCamera: () -> Unit,
+    onLaunchMlKit: () -> Unit,
     onImportPdf: () -> Unit,
     onImportGallery: () -> Unit,
     onOpenPage: (String) -> Unit,
@@ -154,12 +158,29 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.titleLarge.copy(color = Color.White)
                                 )
                                 Text(
-                                    text = "Pemutih Kertas & Auto Deskew",
+                                    text = "HD Raw • AI Lokal • Auto Deskew",
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         color = Color.White.copy(alpha = 0.85f)
                                     )
                                 )
                             }
+                        }
+                    },
+                    actions = {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onToggleEngine)
+                        ) {
+                            Text(
+                                text = if (engineMode == EngineMode.OPENCV_AI_HD) "OpenCV HD" else "Klasik",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 )
@@ -194,6 +215,7 @@ fun HomeScreen(
                 item {
                     HeroActionCard(
                         onOpenCamera = onOpenCamera,
+                        onLaunchMlKit = onLaunchMlKit,
                         onImportPdf = onImportPdf,
                         onImportGallery = onImportGallery
                     )
@@ -330,6 +352,7 @@ fun HomeScreen(
 @Composable
 private fun HeroActionCard(
     onOpenCamera: () -> Unit,
+    onLaunchMlKit: () -> Unit,
     onImportPdf: () -> Unit,
     onImportGallery: () -> Unit
 ) {
@@ -348,13 +371,13 @@ private fun HeroActionCard(
                     )
                 )
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Button(
                 onClick = onOpenCamera,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
+                    .height(52.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TealPrimary,
@@ -364,8 +387,28 @@ private fun HeroActionCard(
                 Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Scan Kamera",
+                    text = "Scan Kamera HD",
                     style = MaterialTheme.typography.titleMedium.copy(color = Color.White)
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onLaunchMlKit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = TealContainer,
+                    contentColor = TealOnContainer
+                )
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Scan AI Lokal (ML Kit)",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
 
@@ -373,16 +416,14 @@ private fun HeroActionCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FilledTonalButton(
+                OutlinedButton(
                     onClick = onImportPdf,
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp),
+                        .height(44.dp),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = TealContainer,
-                        contentColor = TealOnContainer
-                    )
+                    border = BorderStroke(1.dp, SlateBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateInk)
                 ) {
                     Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -393,7 +434,7 @@ private fun HeroActionCard(
                     onClick = onImportGallery,
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp),
+                        .height(44.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, SlateBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateInk)

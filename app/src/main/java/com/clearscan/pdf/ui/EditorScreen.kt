@@ -2,17 +2,14 @@ package com.clearscan.pdf.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,6 +40,7 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.FilterBAndW
+import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
@@ -76,30 +74,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.FilterPreset
-import com.clearscan.pdf.engine.PointF2D
 import com.clearscan.pdf.state.EditorPreviewState
 import com.clearscan.pdf.state.EditorTab
 import com.clearscan.pdf.state.ScannedPage
@@ -115,8 +107,6 @@ import com.clearscan.pdf.ui.theme.TealDark
 import com.clearscan.pdf.ui.theme.TealOnContainer
 import com.clearscan.pdf.ui.theme.TealPrimary
 import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -126,6 +116,9 @@ fun EditorScreen(
     pageIndex: Int,
     pageCount: Int,
     preview: EditorPreviewState,
+    engineMode: EngineMode,
+    openCvReady: Boolean,
+    onToggleEngine: () -> Unit,
     onBack: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
@@ -288,7 +281,7 @@ fun EditorScreen(
                             .padding(top = 10.dp)
                     ) {
                         Text(
-                            text = pillText,
+                            text = if (!preview.compareOriginal && preview.isHdReady) "$pillText • HD" else pillText,
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -315,7 +308,7 @@ fun EditorScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Memproses...",
+                                text = "Memproses HD...",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -374,6 +367,9 @@ fun EditorScreen(
                     when (preview.activeTab) {
                         EditorTab.MAGIC_COLOR -> MagicColorPanel(
                             params = page.enhanceParams,
+                            engineMode = engineMode,
+                            openCvReady = openCvReady,
+                            onToggleEngine = onToggleEngine,
                             onSelectPreset = onSelectPreset,
                             onUpdateParams = onUpdateParams,
                             onReset = onResetParams
@@ -419,7 +415,7 @@ private fun ZoomablePreview(
             }
             .pointerInput(pageKey) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
                     scale = nextScale
                     offset = if (nextScale > 1.02f) {
                         offset + pan
@@ -454,6 +450,9 @@ private fun ZoomablePreview(
 @Composable
 private fun MagicColorPanel(
     params: EnhanceParams,
+    engineMode: EngineMode,
+    openCvReady: Boolean,
+    onToggleEngine: () -> Unit,
     onSelectPreset: (FilterPreset) -> Unit,
     onUpdateParams: (EnhanceParams) -> Unit,
     onReset: () -> Unit
@@ -478,6 +477,7 @@ private fun MagicColorPanel(
             FilterPreset.entries.forEach { preset ->
                 val selected = params.preset == preset
                 val presetIcon = when (preset) {
+                    FilterPreset.AI_CLARITY -> Icons.Rounded.Hd
                     FilterPreset.ORIGINAL -> Icons.Rounded.Image
                     FilterPreset.MAGIC_COLOR -> Icons.Rounded.AutoFixHigh
                     FilterPreset.WHITE_PAPER -> Icons.Rounded.BrightnessHigh
@@ -521,19 +521,40 @@ private fun MagicColorPanel(
             }
         }
 
-        // Header + reset button
+        // Header + engine switcher + reset button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Pengaturan Halus",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    color = SlateSubtle,
-                    fontWeight = FontWeight.SemiBold
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Pengaturan Halus",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        color = SlateSubtle,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
-            )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (engineMode == EngineMode.OPENCV_AI_HD) TealContainer else SurfaceMuted,
+                    border = BorderStroke(
+                        1.dp,
+                        if (engineMode == EngineMode.OPENCV_AI_HD) TealPrimary.copy(alpha = 0.4f) else SlateBorder
+                    ),
+                    modifier = Modifier.clickable(enabled = openCvReady, onClick = onToggleEngine)
+                ) {
+                    Text(
+                        text = if (engineMode == EngineMode.OPENCV_AI_HD) "OpenCV HD" else "Klasik",
+                        color = if (engineMode == EngineMode.OPENCV_AI_HD) TealOnContainer else SlateSubtle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
             TextButton(
                 onClick = onReset,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -827,124 +848,6 @@ private fun CropPanel(
             Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Terapkan Potongan", fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun CropOverlayCanvas(
-    bitmap: Bitmap,
-    quad: CropQuad,
-    onQuadChange: (CropQuad) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val density = LocalDensity.current
-    val handleRadiusPx = with(density) { 12.dp.toPx() }
-    val hitRadiusPx = with(density) { 38.dp.toPx() }
-
-    val currentQuad by rememberUpdatedState(quad)
-    val currentOnChange by rememberUpdatedState(onQuadChange)
-    var activeCorner by remember { mutableIntStateOf(-1) }
-
-    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
-        val boxW = with(density) { maxWidth.toPx() }
-        val boxH = with(density) { maxHeight.toPx() }
-        val scale = min(boxW / bitmap.width.toFloat(), boxH / bitmap.height.toFloat())
-        val imgW = bitmap.width * scale
-        val imgH = bitmap.height * scale
-        val offsetX = (boxW - imgW) * 0.5f
-        val offsetY = (boxH - imgH) * 0.5f
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Potong dokumen",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(imgW, imgH, offsetX, offsetY) {
-                        detectDragGestures(
-                            onDragStart = { pos ->
-                                val corners = currentQuad.asList().map {
-                                    Offset(offsetX + it.x * imgW, offsetY + it.y * imgH)
-                                }
-                                var bestIdx = -1
-                                var bestDist = hitRadiusPx
-                                corners.forEachIndexed { idx, pt ->
-                                    val d = hypot(pos.x - pt.x, pos.y - pt.y)
-                                    if (d < bestDist) {
-                                        bestDist = d
-                                        bestIdx = idx
-                                    }
-                                }
-                                activeCorner = bestIdx
-                            },
-                            onDragEnd = { activeCorner = -1 },
-                            onDragCancel = { activeCorner = -1 },
-                            onDrag = { change, dragAmount ->
-                                val idx = activeCorner
-                                if (idx !in 0..3) return@detectDragGestures
-                                change.consume()
-                                val pts = currentQuad.asList().toMutableList()
-                                val nx = ((pts[idx].x * imgW + dragAmount.x) / imgW).coerceIn(0f, 1f)
-                                val ny = ((pts[idx].y * imgH + dragAmount.y) / imgH).coerceIn(0f, 1f)
-                                pts[idx] = PointF2D(nx, ny)
-                                currentOnChange(CropQuad(pts[0], pts[1], pts[2], pts[3]))
-                            }
-                        )
-                    }
-            ) {
-                val tl = Offset(offsetX + quad.topLeft.x * imgW, offsetY + quad.topLeft.y * imgH)
-                val tr = Offset(offsetX + quad.topRight.x * imgW, offsetY + quad.topRight.y * imgH)
-                val br = Offset(offsetX + quad.bottomRight.x * imgW, offsetY + quad.bottomRight.y * imgH)
-                val bl = Offset(offsetX + quad.bottomLeft.x * imgW, offsetY + quad.bottomLeft.y * imgH)
-
-                // Dimmed exterior mask using EvenOdd fill
-                val maskPath = Path().apply {
-                    fillType = PathFillType.EvenOdd
-                    moveTo(offsetX, offsetY)
-                    lineTo(offsetX + imgW, offsetY)
-                    lineTo(offsetX + imgW, offsetY + imgH)
-                    lineTo(offsetX, offsetY + imgH)
-                    close()
-                    moveTo(tl.x, tl.y)
-                    lineTo(tr.x, tr.y)
-                    lineTo(br.x, br.y)
-                    lineTo(bl.x, bl.y)
-                    close()
-                }
-                drawPath(maskPath, color = Color.Black.copy(alpha = 0.50f))
-
-                // Polygon border
-                val borderPath = Path().apply {
-                    moveTo(tl.x, tl.y)
-                    lineTo(tr.x, tr.y)
-                    lineTo(br.x, br.y)
-                    lineTo(bl.x, bl.y)
-                    close()
-                }
-                drawPath(borderPath, color = EmeraldAccent, style = Stroke(width = 4.5f))
-
-                // Corner handles
-                listOf(tl, tr, br, bl).forEachIndexed { i, pt ->
-                    val isDragging = activeCorner == i
-                    drawCircle(
-                        color = if (isDragging) Color.White else TealPrimary,
-                        radius = if (isDragging) handleRadiusPx * 1.25f else handleRadiusPx,
-                        center = pt
-                    )
-                    drawCircle(
-                        color = EmeraldAccent,
-                        radius = if (isDragging) handleRadiusPx * 1.25f else handleRadiusPx,
-                        center = pt,
-                        style = Stroke(width = 4f)
-                    )
-                }
-            }
         }
     }
 }

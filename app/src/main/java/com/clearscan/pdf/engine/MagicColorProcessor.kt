@@ -49,12 +49,13 @@ object MagicColorProcessor {
 
         val bg = if (whiten > 0.001f) estimateBackgroundField(src) else null
 
-        val whiteClip = (255f - whiten * 16f - brightness.coerceAtLeast(0f) * 16f).coerceIn(226f, 255f)
-        val blackClip = (inkDetail * 16f + contrast.coerceAtLeast(0f) * 18f).coerceIn(0f, 44f)
+        val whiteClip = (255f - whiten * 11f - brightness.coerceAtLeast(0f) * 16f).coerceIn(228f, 255f)
+        val blackClip = (inkDetail * 16f + contrast.coerceAtLeast(0f) * 18f).coerceIn(0f, 46f)
         val levelsScale = 255f / max(1f, whiteClip - blackClip)
 
         val brightnessShift = brightness * 52f
-        val isDocMode = params.preset == FilterPreset.MAGIC_COLOR ||
+        val isDocMode = params.preset == FilterPreset.AI_CLARITY ||
+            params.preset == FilterPreset.MAGIC_COLOR ||
             params.preset == FilterPreset.WHITE_PAPER ||
             params.preset == FilterPreset.BW_DOCUMENT ||
             params.preset == FilterPreset.GRAYSCALE
@@ -126,19 +127,19 @@ object MagicColorProcessor {
                 }
 
                 // Stage C: Chroma-aware document contrast & ink shadow pull
-                // Neutral text/table borders get high pivot (238) + strong ink pull,
+                // Neutral text/table borders get high pivot (236) + strong ink pull,
                 // while saturated blue signatures & red stamps stay vivid around pivot (148).
                 val chroma0 = max(r, max(g, b)) - min(r, min(g, b))
                 val neutralW = if (isDocMode) {
-                    1f - ((chroma0 - 45f) / 55f).coerceIn(0f, 1f)
+                    1f - ((chroma0 - 42f) / 52f).coerceIn(0f, 1f)
                 } else 0f
                 val pivot = when {
-                    isDocMode -> 148f + (238f - 148f) * neutralW
+                    isDocMode -> 148f + (236f - 148f) * neutralW
                     params.preset == FilterPreset.LIGHTEN -> 185f
                     else -> 128f
                 }
                 val contrastFactor = if (isDocMode) {
-                    (1f + contrast * (1.2f + 0.8f * neutralW)).coerceIn(0.45f, 2.2f)
+                    (1f + contrast * (1.2f + 1.0f * neutralW)).coerceIn(0.45f, 2.35f)
                 } else {
                     (1f + contrast * 1.35f).coerceIn(0.45f, 2.0f)
                 }
@@ -152,11 +153,11 @@ object MagicColorProcessor {
                     val ng = g / 255f
                     val nb = b / 255f
                     val lumN = 0.299f * nr + 0.587f * ng + 0.114f * nb
-                    if (lumN < 0.95f) {
-                        val effGamma = 1f + inkDetail * (0.15f + 1.35f * neutralW)
+                    if (lumN < 0.945f) {
+                        val effGamma = 1f + inkDetail * (0.15f + 1.65f * neutralW)
                         val darkened = lumN.pow(effGamma)
                         val ratio = if (lumN > 0.001f) darkened / lumN else 0f
-                        val blend = ((0.95f - lumN) / 0.16f).coerceIn(0f, 1f)
+                        val blend = ((0.945f - lumN) / 0.13f).coerceIn(0f, 1f)
                         val adj = 1f + (ratio - 1f) * blend
                         r = (r * adj).coerceIn(0f, 255f)
                         g = (g * adj).coerceIn(0f, 255f)
@@ -197,10 +198,17 @@ object MagicColorProcessor {
                         val rr: Int
                         val gg: Int
                         val bb: Int
-                        if (whiten > 0.30f && finalLum > 243f && finalChroma < 16f) {
-                            rr = 255
-                            gg = 255
-                            bb = 255
+                        if (whiten > 0.30f && finalLum > 238f && finalChroma < 18f) {
+                            if (finalLum >= 244f) {
+                                rr = 255
+                                gg = 255
+                                bb = 255
+                            } else {
+                                val t = (finalLum - 238f) / 6f
+                                rr = (r + (255f - r) * t).roundToInt().coerceIn(0, 255)
+                                gg = (g + (255f - g) * t).roundToInt().coerceIn(0, 255)
+                                bb = (b + (255f - b) * t).roundToInt().coerceIn(0, 255)
+                            }
                         } else {
                             rr = r.roundToInt().coerceIn(0, 255)
                             gg = g.roundToInt().coerceIn(0, 255)
@@ -214,7 +222,8 @@ object MagicColorProcessor {
 
         // Stage D: Background-safe luminance unsharp mask for crisp text edges
         if (inkDetail > 0.15f && w >= 3 && h >= 3) {
-            val amount = (inkDetail - 0.15f) * 0.75f
+            val mult = if (params.preset == FilterPreset.AI_CLARITY) 1.05f else 0.85f
+            val amount = (inkDetail - 0.15f) * mult
             applyUnsharpMask(out, w, h, amount)
         }
 
@@ -222,7 +231,7 @@ object MagicColorProcessor {
     }
 
     private fun estimateBackgroundField(src: ImageBuffer): BackgroundField {
-        val small = ImageOps.downsample(src, 220)
+        val small = ImageOps.downsample(src, 240)
         val bw = small.width
         val bh = small.height
         val n = bw * bh
@@ -256,24 +265,44 @@ object MagicColorProcessor {
         val globalG = ImageOps.histogramPercentile(histG, n, 0.88f).toFloat()
         val globalB = ImageOps.histogramPercentile(histB, n, 0.88f).toFloat()
 
-        val radius = max(4, (min(bw, bh) * 0.045f).toInt())
+        val rClose = max(4, (min(bw, bh) * 0.032f).toInt())
 
-        // Coupled morphological dilation: pick RGB of the whitest paper pixel in the window
-        // so bright channels of colored inks (e.g., blue pen) never bleed into the background field.
+        // Stage 1 (Coupled Dilation): pick RGB of the whitest paper pixel in the window
+        // so text, table lines, and bright channels of colored ink never bleed into the field.
         val tmpScore = FloatArray(n)
         val tmpR = FloatArray(n)
         val tmpG = FloatArray(n)
         val tmpB = FloatArray(n)
-        dilateCoupledHorizontal(scoreArr, rArr, gArr, bArr, tmpScore, tmpR, tmpG, tmpB, bw, bh, radius)
+        rankCoupledHorizontal(scoreArr, rArr, gArr, bArr, tmpScore, tmpR, tmpG, tmpB, bw, bh, rClose, pickMax = true)
 
         val dilR = FloatArray(n)
         val dilG = FloatArray(n)
         val dilB = FloatArray(n)
-        dilateCoupledVertical(tmpScore, tmpR, tmpG, tmpB, dilR, dilG, dilB, bw, bh, radius)
+        rankCoupledVertical(tmpScore, tmpR, tmpG, tmpB, null, dilR, dilG, dilB, bw, bh, rClose, pickMax = true)
 
-        val rField = blurAndClampBackground(dilR, tmpR, bw, bh, radius, max(40f, globalR * 0.55f))
-        val gField = blurAndClampBackground(dilG, tmpG, bw, bh, radius, max(40f, globalG * 0.55f))
-        val bField = blurAndClampBackground(dilB, tmpB, bw, bh, radius, max(40f, globalB * 0.55f))
+        // Stage 2 (Coupled Erosion): restore localized shadow boundaries while preventing
+        // vivid colored blocks/stamps from bleeding outward.
+        val erodeScore = FloatArray(n)
+        for (i in 0 until n) {
+            val r = dilR[i]
+            val g = dilG[i]
+            val b = dilB[i]
+            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+            val chroma = max(r, max(g, b)) - min(r, min(g, b))
+            erodeScore[i] = lum + 1.2f * chroma
+        }
+        rankCoupledHorizontal(erodeScore, dilR, dilG, dilB, tmpScore, tmpR, tmpG, tmpB, bw, bh, rClose, pickMax = false)
+
+        val eroR = FloatArray(n)
+        val eroG = FloatArray(n)
+        val eroB = FloatArray(n)
+        rankCoupledVertical(tmpScore, tmpR, tmpG, tmpB, null, eroR, eroG, eroB, bw, bh, rClose, pickMax = false)
+
+        // Stage 3 (Compact Smooth Blur + Floor Clamp)
+        val rBlur = max(2, rClose / 2)
+        val rField = blurAndClampBackground(eroR, tmpR, bw, bh, rBlur, max(40f, globalR * 0.52f))
+        val gField = blurAndClampBackground(eroG, tmpG, bw, bh, rBlur, max(40f, globalG * 0.52f))
+        val bField = blurAndClampBackground(eroB, tmpB, bw, bh, rBlur, max(40f, globalB * 0.52f))
 
         return BackgroundField(bw, bh, rField, gField, bField)
     }
@@ -299,7 +328,7 @@ object MagicColorProcessor {
         return cur
     }
 
-    private fun dilateCoupledHorizontal(
+    private fun rankCoupledHorizontal(
         srcScore: FloatArray,
         srcR: FloatArray,
         srcG: FloatArray,
@@ -310,7 +339,8 @@ object MagicColorProcessor {
         dstB: FloatArray,
         w: Int,
         h: Int,
-        radius: Int
+        radius: Int,
+        pickMax: Boolean
     ) {
         val deque = IntArray(w)
         for (y in 0 until h) {
@@ -320,7 +350,7 @@ object MagicColorProcessor {
             val primeEnd = min(w - 1, radius)
             for (i in 0..primeEnd) {
                 val v = srcScore[row + i]
-                while (tail > head && srcScore[row + deque[tail - 1]] <= v) tail--
+                while (tail > head && if (pickMax) srcScore[row + deque[tail - 1]] <= v else srcScore[row + deque[tail - 1]] >= v) tail--
                 deque[tail++] = i
             }
             for (x in 0 until w) {
@@ -330,7 +360,7 @@ object MagicColorProcessor {
                     val addIdx = x + radius
                     if (addIdx < w) {
                         val v = srcScore[row + addIdx]
-                        while (tail > head && srcScore[row + deque[tail - 1]] <= v) tail--
+                        while (tail > head && if (pickMax) srcScore[row + deque[tail - 1]] <= v else srcScore[row + deque[tail - 1]] >= v) tail--
                         deque[tail++] = addIdx
                     }
                 }
@@ -343,17 +373,19 @@ object MagicColorProcessor {
         }
     }
 
-    private fun dilateCoupledVertical(
+    private fun rankCoupledVertical(
         srcScore: FloatArray,
         srcR: FloatArray,
         srcG: FloatArray,
         srcB: FloatArray,
+        dstScore: FloatArray?,
         dstR: FloatArray,
         dstG: FloatArray,
         dstB: FloatArray,
         w: Int,
         h: Int,
-        radius: Int
+        radius: Int,
+        pickMax: Boolean
     ) {
         val deque = IntArray(h)
         for (x in 0 until w) {
@@ -362,7 +394,7 @@ object MagicColorProcessor {
             val primeEnd = min(h - 1, radius)
             for (i in 0..primeEnd) {
                 val v = srcScore[i * w + x]
-                while (tail > head && srcScore[deque[tail - 1] * w + x] <= v) tail--
+                while (tail > head && if (pickMax) srcScore[deque[tail - 1] * w + x] <= v else srcScore[deque[tail - 1] * w + x] >= v) tail--
                 deque[tail++] = i
             }
             for (y in 0 until h) {
@@ -372,14 +404,16 @@ object MagicColorProcessor {
                     val addIdx = y + radius
                     if (addIdx < h) {
                         val v = srcScore[addIdx * w + x]
-                        while (tail > head && srcScore[deque[tail - 1] * w + x] <= v) tail--
+                        while (tail > head && if (pickMax) srcScore[deque[tail - 1] * w + x] <= v else srcScore[deque[tail - 1] * w + x] >= v) tail--
                         deque[tail++] = addIdx
                     }
                 }
                 val best = deque[head] * w + x
-                dstR[y * w + x] = srcR[best]
-                dstG[y * w + x] = srcG[best]
-                dstB[y * w + x] = srcB[best]
+                val dst = y * w + x
+                if (dstScore != null) dstScore[dst] = srcScore[best]
+                dstR[dst] = srcR[best]
+                dstG[dst] = srcG[best]
+                dstB[dst] = srcB[best]
             }
         }
     }
@@ -448,7 +482,7 @@ object MagicColorProcessor {
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                if (lum >= 246f) continue
+                if (lum >= 245f) continue
 
                 val br = (tempR[ym + x] + 2 * tempR[idx] + tempR[yp + x]) shr 2
                 val bg = (tempG[ym + x] + 2 * tempG[idx] + tempG[yp + x]) shr 2

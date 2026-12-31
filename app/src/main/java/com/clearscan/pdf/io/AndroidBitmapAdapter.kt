@@ -14,8 +14,10 @@ import kotlin.math.roundToInt
 
 object AndroidBitmapAdapter {
 
+    const val MAX_RAW_DIM = 4200
+
     fun Bitmap.toImageBuffer(): ImageBuffer {
-        val argb = if (config == Bitmap.Config.ARGB_8888 && isMutable.not() || config == Bitmap.Config.ARGB_8888) {
+        val argb = if (config == Bitmap.Config.ARGB_8888) {
             this
         } else {
             copy(Bitmap.Config.ARGB_8888, false)
@@ -32,7 +34,81 @@ object AndroidBitmapAdapter {
         return bitmap
     }
 
-    fun decodeNormalizedBitmap(file: File, maxDim: Int = 2400): Bitmap {
+    fun readImageDimensions(file: File): Pair<Int, Int> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val swap = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        return if (swap) bounds.outHeight to bounds.outWidth else bounds.outWidth to bounds.outHeight
+    }
+
+    /**
+     * Preserves the raw captured photo byte-for-byte when already upright and within [maxDim],
+     * eliminating any unnecessary JPEG recompression loss. Otherwise normalizes EXIF and saves
+     * at JPEG quality 98.
+     */
+    fun preserveRawOrNormalizeToFile(
+        srcFile: File,
+        destFile: File,
+        maxDim: Int = MAX_RAW_DIM
+    ): Pair<Int, Int> {
+        destFile.parentFile?.mkdirs()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(srcFile.absolutePath, bounds)
+        val orientation = runCatching {
+            ExifInterface(srcFile.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val isUpright = orientation == ExifInterface.ORIENTATION_NORMAL ||
+            orientation == ExifInterface.ORIENTATION_UNDEFINED
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        if (isUpright && longest in 1..maxDim) {
+            srcFile.copyTo(destFile, overwrite = true)
+            return bounds.outWidth to bounds.outHeight
+        }
+
+        val normalized = decodeNormalizedBitmap(srcFile, maxDim)
+        return try {
+            saveJpeg(normalized, destFile, quality = 98)
+            normalized.width to normalized.height
+        } finally {
+            normalized.recycle()
+        }
+    }
+
+    /**
+     * Copies raw bytes directly from a content [uri] into [destFile], then normalizes EXIF
+     * orientation or caps extreme resolutions (> [maxDim]) only when needed.
+     */
+    fun preserveRawOrNormalizeUri(
+        context: Context,
+        uri: Uri,
+        destFile: File,
+        maxDim: Int = MAX_RAW_DIM
+    ): Pair<Int, Int> {
+        val tempFile = File(context.cacheDir, "raw_import_${System.nanoTime()}.img")
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Tidak dapat membuka gambar.")
+            preserveRawOrNormalizeToFile(tempFile, destFile, maxDim)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    fun decodeNormalizedBitmap(file: File, maxDim: Int = MAX_RAW_DIM): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
 
@@ -54,7 +130,7 @@ object AndroidBitmapAdapter {
         return applyExifAndScale(raw, orientation, maxDim)
     }
 
-    fun decodeNormalizedBitmap(context: Context, uri: Uri, maxDim: Int = 2400): Bitmap {
+    fun decodeNormalizedBitmap(context: Context, uri: Uri, maxDim: Int = MAX_RAW_DIM): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, bounds)
@@ -81,7 +157,7 @@ object AndroidBitmapAdapter {
         return applyExifAndScale(raw, orientation, maxDim)
     }
 
-    fun saveJpeg(bitmap: Bitmap, dest: File, quality: Int = 92) {
+    fun saveJpeg(bitmap: Bitmap, dest: File, quality: Int = 95) {
         dest.parentFile?.mkdirs()
         FileOutputStream(dest).use { out ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), out)

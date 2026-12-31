@@ -170,4 +170,34 @@ class PerspectiveWarperTest {
         assertTrue("TL.x near 45/359: ${detected.topLeft.x}", abs(detected.topLeft.x - 45f / 359f) <= 0.06f)
         assertTrue("BR.x near 314/359: ${detected.bottomRight.x}", abs(detected.bottomRight.x - 314f / 359f) <= 0.06f)
     }
+
+    @Test
+    fun moveEdgeMidpointTranslatesAndClampsEdgesCorrectly() {
+        val q = CropQuad(
+            topLeft = PointF2D(0.2f, 0.2f),
+            topRight = PointF2D(0.8f, 0.2f),
+            bottomRight = PointF2D(0.8f, 0.8f),
+            bottomLeft = PointF2D(0.2f, 0.8f)
+        )
+        // Edge 0 (top) moves down by +0.1
+        val topMoved = q.moveEdgeMidpoint(0, 0f, 0.1f)
+        assertEquals(0.3f, topMoved.topLeft.y, 0.001f)
+        assertEquals(0.3f, topMoved.topRight.y, 0.001f)
+        assertEquals(0.8f, topMoved.bottomLeft.y, 0.001f)
+
+        // Edge 1 (right) clamps cleanly at 1.0
+        val rightClamped = q.moveEdgeMidpoint(1, 0.5f, 0f)
+        assertEquals(1.0f, rightClamped.topRight.x, 0.001f)
+        assertEquals(1.0f, rightClamped.bottomRight.x, 0.001f)
+
+        // Edge 2 (bottom) moves up by -0.15
+        val botMoved = q.moveEdgeMidpoint(2, 0f, -0.15f)
+        assertEquals(0.65f, botMoved.bottomLeft.y, 0.001f)
+        assertEquals(0.65f, botMoved.bottomRight.y, 0.001f)
+
+        // Edge 3 (left) clamps cleanly at 0.0
+        val leftClamped = q.moveEdgeMidpoint(3, -0.5f, 0f)
+        assertEquals(0.0f, leftClamped.topLeft.x, 0.001f)
+        assertEquals(0.0f, leftClamped.bottomLeft.x, 0.001f)
+    }
 }

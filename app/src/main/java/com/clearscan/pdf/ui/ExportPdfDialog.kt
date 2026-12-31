@@ -73,7 +73,7 @@ fun ExportPdfDialog(
     }
     var fileName by remember(state.visible) { mutableStateOf(defaultName) }
     var selectedSize by remember(state.visible) { mutableStateOf(PdfPageSize.A4) }
-    var selectedQuality by remember(state.visible) { mutableStateOf(PdfQuality.HIGH) }
+    var selectedQuality by remember(state.visible) { mutableStateOf(PdfQuality.ULTRA_HD) }
 
     val result = state.result
 

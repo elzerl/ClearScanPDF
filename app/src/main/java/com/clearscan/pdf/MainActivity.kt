@@ -1,11 +1,13 @@
 package com.clearscan.pdf
 
+import android.app.Activity
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -14,10 +16,14 @@ import com.clearscan.pdf.io.PdfIoManager
 import com.clearscan.pdf.state.ScannerController
 import com.clearscan.pdf.state.Screen
 import com.clearscan.pdf.ui.CameraScreen
+import com.clearscan.pdf.ui.CropConfirmScreen
 import com.clearscan.pdf.ui.EditorScreen
 import com.clearscan.pdf.ui.ExportPdfDialog
 import com.clearscan.pdf.ui.HomeScreen
 import com.clearscan.pdf.ui.theme.ClearScanTheme
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 
 class MainActivity : ComponentActivity() {
 
@@ -47,6 +53,37 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val mlKitLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+                        val uris = scanResult?.pages?.mapNotNull { it.imageUri }.orEmpty()
+                        if (uris.isNotEmpty()) {
+                            controller.importMlKitPages(uris)
+                        }
+                    }
+                }
+
+                fun launchMlKitScanner() {
+                    val options = GmsDocumentScannerOptions.Builder()
+                        .setGalleryImportAllowed(true)
+                        .setPageLimit(20)
+                        .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .build()
+                    val scanner = GmsDocumentScanning.getClient(options)
+                    scanner.getStartScanIntent(this@MainActivity)
+                        .addOnSuccessListener { intentSender ->
+                            mlKitLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                        }
+                        .addOnFailureListener { err ->
+                            controller.showToast(
+                                "Scanner AI ML Kit belum tersedia: ${err.message ?: "periksa Google Play Services"}"
+                            )
+                        }
+                }
+
                 LaunchedEffect(state.toastMessage) {
                     val msg = state.toastMessage
                     if (msg != null) {
@@ -60,8 +97,11 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             pages = state.pages,
                             exportedPdfs = state.exportedPdfs,
+                            engineMode = state.engineMode,
                             busy = state.busy,
+                            onToggleEngine = { controller.toggleEngineMode() },
                             onOpenCamera = { controller.openCamera() },
+                            onLaunchMlKit = { launchMlKitScanner() },
                             onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                             onImportGallery = { galleryPicker.launch("image/*") },
                             onOpenPage = { controller.openEditor(it) },
@@ -82,7 +122,12 @@ class MainActivity : ComponentActivity() {
                         BackHandler { controller.navigateHome() }
                         CameraScreen(
                             pages = state.pages,
-                            onCapture = { controller.addCameraCaptureFile(it) },
+                            engineMode = state.engineMode,
+                            onCapture = { file, liveQuad, singlePageMode ->
+                                controller.addCameraCaptureFile(file, liveQuad, singlePageMode)
+                            },
+                            onLaunchMlKit = { launchMlKitScanner() },
+                            onPickGallery = { galleryPicker.launch("image/*") },
                             onDone = {
                                 if (state.pages.size == 1) {
                                     controller.openEditor(state.pages.first().id)
@@ -92,6 +137,19 @@ class MainActivity : ComponentActivity() {
                             },
                             onClose = { controller.navigateHome() },
                             onError = { controller.showToast(it) }
+                        )
+                    }
+
+                    is Screen.CropConfirm -> {
+                        BackHandler { controller.cancelCropConfirm() }
+                        CropConfirmScreen(
+                            state = state.cropConfirm,
+                            onBack = { controller.cancelCropConfirm() },
+                            onQuadChange = { controller.updateCropConfirmDraft(it) },
+                            onRotate90 = { controller.rotateCropConfirm90() },
+                            onAutoDetect = { controller.autoDetectCropConfirm() },
+                            onFullCrop = { controller.setFullCropConfirm() },
+                            onConfirm = { controller.confirmCropAndOpenEditor() }
                         )
                     }
 
@@ -107,6 +165,9 @@ class MainActivity : ComponentActivity() {
                                 pageIndex = idx,
                                 pageCount = state.pages.size,
                                 preview = state.editor,
+                                engineMode = state.engineMode,
+                                openCvReady = state.openCvReady,
+                                onToggleEngine = { controller.toggleEngineMode() },
                                 onBack = { controller.navigateHome() },
                                 onPrevPage = { controller.openAdjacentPage(-1) },
                                 onNextPage = { controller.openAdjacentPage(1) },

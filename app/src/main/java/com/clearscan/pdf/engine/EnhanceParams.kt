@@ -1,6 +1,7 @@
 package com.clearscan.pdf.engine
 
 enum class FilterPreset(val label: String) {
+    AI_CLARITY("AI HD"),
     ORIGINAL("Asli"),
     MAGIC_COLOR("Magic Color"),
     WHITE_PAPER("Putih Kertas"),
@@ -9,16 +10,29 @@ enum class FilterPreset(val label: String) {
     GRAYSCALE("Abu-abu")
 }
 
+enum class EngineMode(val label: String) {
+    OPENCV_AI_HD("OpenCV HD + AI"),
+    CLEARSCAN_CLASSIC("ClearScan Klasik")
+}
+
 data class EnhanceParams(
     val preset: FilterPreset = FilterPreset.MAGIC_COLOR,
-    val paperWhiten: Float = 0.92f,
+    val paperWhiten: Float = 0.96f,
     val brightness: Float = 0.00f,
-    val contrast: Float = 0.28f,
-    val inkDetail: Float = 0.50f,
+    val contrast: Float = 0.34f,
+    val inkDetail: Float = 0.65f,
     val colorVibrance: Float = 0.60f
 )
 
 fun FilterPreset.defaultParams(): EnhanceParams = when (this) {
+    FilterPreset.AI_CLARITY -> EnhanceParams(
+        preset = this,
+        paperWhiten = 0.96f,
+        brightness = 0.00f,
+        contrast = 0.34f,
+        inkDetail = 0.68f,
+        colorVibrance = 0.58f
+    )
     FilterPreset.ORIGINAL -> EnhanceParams(
         preset = this,
         paperWhiten = 0f,
@@ -29,18 +43,18 @@ fun FilterPreset.defaultParams(): EnhanceParams = when (this) {
     )
     FilterPreset.MAGIC_COLOR -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.92f,
+        paperWhiten = 0.96f,
         brightness = 0.00f,
-        contrast = 0.28f,
-        inkDetail = 0.50f,
+        contrast = 0.34f,
+        inkDetail = 0.65f,
         colorVibrance = 0.60f
     )
     FilterPreset.WHITE_PAPER -> EnhanceParams(
         preset = this,
-        paperWhiten = 0.95f,
-        brightness = 0.04f,
-        contrast = 0.30f,
-        inkDetail = 0.58f,
+        paperWhiten = 0.98f,
+        brightness = 0.02f,
+        contrast = 0.36f,
+        inkDetail = 0.68f,
         colorVibrance = 0.45f
     )
     FilterPreset.LIGHTEN -> EnhanceParams(

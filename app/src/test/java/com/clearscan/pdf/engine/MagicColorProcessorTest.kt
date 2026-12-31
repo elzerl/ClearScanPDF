@@ -209,4 +209,98 @@ class MagicColorProcessorTest {
         val borderLum = borderLumSum / borderCnt
         assertTrue("Faint table border should stay visible (<175), got $borderLum", borderLum < 175f)
     }
+
+    @Test
+    fun aiClarityPresetKeepsThinTextSharpAndPaperSpotless() {
+        val w = 600
+        val h = 800
+        val pixels = IntArray(w * h) { rgb(238, 224, 175) }
+        for (row in 0 until 8) {
+            val y = 140 + row * 40
+            for (x in 80 until 520) {
+                if (((x - 80) % 48) in 38..47) continue
+                pixels[y * w + x] = rgb(150, 145, 130)
+                pixels[(y + 1) * w + x] = rgb(150, 145, 130)
+                pixels[(y + 2) * w + x] = rgb(150, 145, 130)
+            }
+        }
+        val res = MagicColorProcessor.enhance(ImageBuffer(w, h, pixels), FilterPreset.AI_CLARITY.defaultParams())
+        val (pr, pg, pb) = sampleAvgRgb(res, 40, 40)
+        assertTrue("AI HD paper should be white: ($pr,$pg,$pb)", pr >= 245f && pg >= 245f && pb >= 245f)
+        var textLumSum = 0f
+        var cnt = 0
+        for (x in 90 until 110) {
+            textLumSum += ImageOps.luminance(res.pixels[141 * w + x])
+            cnt++
+        }
+        assertTrue("AI HD thin text should be crisp dark (<115), got ${textLumSum / cnt}", textLumSum / cnt < 115f)
+    }
+
+    @Test
+    fun morphologicalClosingEliminatesLocalTopShadowWhilePreservingThinTableLines() {
+        val w = 600
+        val h = 800
+        val pixels = IntArray(w * h) { rgb(176, 188, 192) }
+
+        // Localized top shadow band (simulating phone/hand shadow above document header)
+        for (y in 0..95) {
+            for (x in 150..450) {
+                pixels[y * w + x] = rgb(142, 152, 156)
+            }
+        }
+
+        // Dark printed text rows
+        for (row in 0 until 8) {
+            val yStart = 140 + row * 40
+            for (y in yStart until yStart + 6) {
+                for (x in 80 until 520) {
+                    if (((x - 80) % 52) in 42..51) continue
+                    pixels[y * w + x] = rgb(95, 102, 106)
+                }
+            }
+        }
+
+        // Thin 2px table borders
+        for (x in 80 until 520) {
+            pixels[520 * w + x] = rgb(148, 154, 158)
+            pixels[521 * w + x] = rgb(148, 154, 158)
+        }
+
+        val res = MagicColorProcessor.enhance(ImageBuffer(w, h, pixels), FilterPreset.AI_CLARITY.defaultParams())
+
+        // Localized top shadow center must be spotless white
+        val (sr, sg, sb) = sampleAvgRgb(res, 300, 45)
+        assertTrue("Top shadow center should be spotless white: ($sr, $sg, $sb)", sr >= 248f && sg >= 248f && sb >= 248f)
+
+        // Unshadowed corner must be spotless white
+        val (cr, cg, cb) = sampleAvgRgb(res, 40, 40)
+        assertTrue("Unshadowed corner should be spotless white: ($cr, $cg, $cb)", cr >= 252f && cg >= 252f && cb >= 252f)
+
+        // Text row must stay deep dark
+        var textLumSum = 0f
+        var textCnt = 0
+        for (x in 90 until 115) {
+            textLumSum += ImageOps.luminance(res.pixels[142 * w + x])
+            textCnt++
+        }
+        val textLum = textLumSum / textCnt
+        assertTrue("Text row should be deep dark (<65), got $textLum", textLum < 65f)
+
+        // Thin 2px table border must stay clearly visible
+        var borderLumSum = 0f
+        var borderCnt = 0
+        for (x in 150 until 300) {
+            borderLumSum += ImageOps.luminance(res.pixels[520 * w + x])
+            borderCnt++
+        }
+        val borderLum = borderLumSum / borderCnt
+        assertTrue("Thin 2px table border should stay visible (<180), got $borderLum", borderLum < 180f)
+    }
+
+    @Test
+    fun openCvEngineFallsBackSafelyOnJvm() {
+        // Must never throw UnsatisfiedLinkError on JVM unit test runner
+        val ready = OpenCvEngine.ensureInitialized()
+        assertTrue("Expected Boolean result without exception", ready || !ready)
+    }
 }

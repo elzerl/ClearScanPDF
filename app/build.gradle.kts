@@ -13,8 +13,12 @@ android {
         applicationId = "com.clearscan.pdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "2.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -59,6 +63,9 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     testOptions {
@@ -87,6 +94,10 @@ dependencies {
 
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // Native C++ OpenCV 4.10.0 engine & Google ML Kit on-device AI Document Scanner
+    implementation("org.opencv:opencv:4.10.0")
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
