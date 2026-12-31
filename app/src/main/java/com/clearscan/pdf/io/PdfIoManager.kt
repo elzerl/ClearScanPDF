@@ -179,7 +179,8 @@ object PdfIoManager {
                         enhanceParams = page.enhanceParams,
                         mode = engineMode,
                         maxOutDim = options.quality.maxDimPx,
-                        rectifyQuad = page.rectifyQuad
+                        rectifyQuad = page.rectifyQuad,
+                        cleanParams = page.cleanParams
                     )
                 } finally {
                     sourceBmp.recycle()

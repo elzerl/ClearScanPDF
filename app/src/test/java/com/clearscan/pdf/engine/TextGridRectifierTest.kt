@@ -165,6 +165,10 @@ class TextGridRectifierTest {
         val res = TextGridRectifier.analyze(src)
 
         assertTrue("Expected >= 6 detected text lines, got ${res.textLineCount}", res.textLineCount >= 6)
+        assertTrue("Expected non-empty horizontalGuides", res.horizontalGuides.isNotEmpty())
+        assertTrue("Expected valid normalized horizontalGuides", res.horizontalGuides.all {
+            it.x1 in 0f..1f && it.y1 in 0f..1f && it.x2 in 0f..1f && it.y2 in 0f..1f && !it.isVertical
+        })
         if (res.rectifyQuad == null) {
             assertTrue(
                 "Expected deskew angle near -4.2° (CCW to undo +4.2° CW), got ${res.deskewAngleDeg}",
@@ -184,6 +188,7 @@ class TextGridRectifierTest {
 
         assertTrue("Expected >= 6 text lines, got ${res.textLineCount}", res.textLineCount >= 6)
         assertTrue("Expected >= 1 vertical margin guide from first/last chars, got ${res.verticalGuideCount}", res.verticalGuideCount >= 1)
+        assertTrue("Expected non-empty verticalGuides", res.verticalGuides.isNotEmpty())
         assertNotNull("Expected 2D rectifyQuad for sheared plain paragraph", res.rectifyQuad)
 
         val rectified = PerspectiveWarper.warpRectify(src, res.rectifyQuad!!)
@@ -198,6 +203,10 @@ class TextGridRectifierTest {
 
         assertNotNull("Expected 2D rectifyQuad for trapezoidal table", res.rectifyQuad)
         assertTrue("Expected >= 2 vertical table guides, got ${res.verticalGuideCount}", res.verticalGuideCount >= 2)
+        assertTrue("Expected non-empty verticalGuides for table", res.verticalGuides.size >= 2)
+        assertTrue("Expected valid normalized verticalGuides", res.verticalGuides.all {
+            it.x1 in 0f..1f && it.y1 in 0f..1f && it.x2 in 0f..1f && it.y2 in 0f..1f && it.isVertical
+        })
 
         val rectified = PerspectiveWarper.warpRectify(src, res.rectifyQuad!!)
         val after = TextGridRectifier.analyze(rectified)
@@ -212,5 +221,7 @@ class TextGridRectifierTest {
         assertEquals(0f, res.deskewAngleDeg, 0.001f)
         assertNull(res.rectifyQuad)
         assertEquals(0, res.textLineCount)
+        assertTrue(res.horizontalGuides.isEmpty())
+        assertTrue(res.verticalGuides.isEmpty())
     }
 }

@@ -1,8 +1,10 @@
 package com.clearscan.pdf.io
 
 import android.content.Context
+import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.EnhanceParams
+import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
 import com.clearscan.pdf.engine.PointF2D
 import com.clearscan.pdf.state.ScanDocument
@@ -90,6 +92,23 @@ object DocumentRepository {
         appendField(sb, "inkDetail", ep.inkDetail.toDouble()); sb.append(',')
         appendField(sb, "colorVibrance", ep.colorVibrance.toDouble())
         sb.append("},")
+        val cp = page.cleanParams
+        sb.append("\"cleanParams\":{")
+        appendField(sb, "autoRemoveBlackMarks", cp.autoRemoveBlackMarks); sb.append(',')
+        appendField(sb, "autoStrength", cp.autoStrength.toDouble()); sb.append(',')
+        sb.append("\"eraseStrokes\":[")
+        cp.eraseStrokes.forEachIndexed { si, stroke ->
+            if (si > 0) sb.append(',')
+            sb.append('{')
+            appendField(sb, "r", stroke.radiusNorm.toDouble()); sb.append(',')
+            sb.append("\"pts\":[")
+            stroke.points.forEachIndexed { pi, pt ->
+                if (pi > 0) sb.append(',')
+                sb.append(pt.x.toDouble()).append(',').append(pt.y.toDouble())
+            }
+            sb.append("]}")
+        }
+        sb.append("]},")
         appendField(sb, "revision", page.revision)
         sb.append('}')
     }
@@ -203,7 +222,36 @@ object DocumentRepository {
             detectedDeskewConfidence = (obj["detectedDeskewConfidence"] as? Number)?.toFloat() ?: 0f,
             deskewSummary = obj["deskewSummary"] as? String ?: "",
             enhanceParams = enhance,
+            cleanParams = parseCleanParams(obj["cleanParams"]),
             revision = (obj["revision"] as? Number)?.toInt() ?: 0
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseCleanParams(raw: Any?): CleanParams {
+        val map = raw as? Map<String, Any?> ?: return CleanParams()
+        val autoEnabled = map["autoRemoveBlackMarks"] as? Boolean ?: false
+        val strength = (map["autoStrength"] as? Number)?.toFloat()?.coerceIn(0.2f, 1.0f) ?: 0.65f
+        val strokesRaw = map["eraseStrokes"] as? List<*> ?: emptyList<Any?>()
+        val strokes = strokesRaw.mapNotNull { entry ->
+            val sObj = entry as? Map<String, Any?> ?: return@mapNotNull null
+            val r = (sObj["r"] as? Number)?.toFloat()?.coerceIn(0.005f, 0.2f) ?: 0.032f
+            val ptsRaw = sObj["pts"] as? List<*> ?: return@mapNotNull null
+            if (ptsRaw.size < 2 || ptsRaw.size % 2 != 0) return@mapNotNull null
+            val pts = ArrayList<PointF2D>(ptsRaw.size / 2)
+            var i = 0
+            while (i + 1 < ptsRaw.size) {
+                val x = (ptsRaw[i] as? Number)?.toFloat() ?: return@mapNotNull null
+                val y = (ptsRaw[i + 1] as? Number)?.toFloat() ?: return@mapNotNull null
+                pts.add(PointF2D(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)))
+                i += 2
+            }
+            if (pts.isEmpty()) null else EraseStroke(pts, r)
+        }
+        return CleanParams(
+            autoRemoveBlackMarks = autoEnabled,
+            autoStrength = strength,
+            eraseStrokes = strokes
         )
     }
 

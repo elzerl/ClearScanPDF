@@ -4,11 +4,25 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
+
+/**
+ * Normalized [0..1] detected visual guide line overlaid during the animated
+ * "Rata Cetak" alignment process (character baselines & table/margin guides).
+ */
+data class DeskewGuideLine(
+    val x1: Float,
+    val y1: Float,
+    val x2: Float,
+    val y2: Float,
+    val isVertical: Boolean
+)
 
 /**
  * Result of analyzing a post-crop document image for start-to-end character baselines,
@@ -25,7 +39,9 @@ data class RectificationResult(
     val textLineCount: Int,
     val verticalGuideCount: Int,
     val confidence: Float,
-    val summary: String
+    val summary: String,
+    val horizontalGuides: List<DeskewGuideLine> = emptyList(),
+    val verticalGuides: List<DeskewGuideLine> = emptyList()
 )
 
 /**
@@ -37,14 +53,22 @@ data class RectificationResult(
  * 3. Character-level start-to-end text-line baseline tracking with Huber IRLS (ignores descenders).
  * 4. First-letter & last-letter margin RANSAC for plain-text paragraphs without table borders.
  * 5. 2D slope-field fitting (keystone + shear) producing either a precise rigid rotation
- *    or an unclamped zero-clipping homography quad.
+ *    or an unclamped zero-clipping homography quad with optional Pass-2 residual refinement.
  */
 object TextGridRectifier {
 
-    private const val MAX_DIM = 720
+    private const val MAX_DIM = 960
     private const val MIN_INK_PIXELS = 80
 
     private data class SlopeObs(val pos: Double, val slope: Double, val weight: Double)
+    private data class MarginFit(
+        val meanX: Double,
+        val slope: Double,
+        val spanY: Double,
+        val c: Double,
+        val minY: Double,
+        val maxY: Double
+    )
 
     private class Glyph(
         var minX: Int,
@@ -160,6 +184,11 @@ object TextGridRectifier {
 
         val vertObs = ArrayList<SlopeObs>()
         val horizObs = ArrayList<SlopeObs>()
+        val rawVertGuides = ArrayList<Pair<Double, DeskewGuideLine>>()
+        val rawTextGuides = ArrayList<Pair<Double, DeskewGuideLine>>()
+        val rawRuleGuides = ArrayList<Pair<Double, DeskewGuideLine>>()
+        val invW = (w - 1).coerceAtLeast(1).toFloat()
+        val invH = (h - 1).coerceAtLeast(1).toFloat()
         val queue = IntArray(n)
         val visited = BooleanArray(n)
 
@@ -220,6 +249,11 @@ object TextGridRectifier {
                         }
                         if (sqrt(errSq / tail) < 3.5) {
                             vertObs.add(SlopeObs(mx, slope, spanY.toDouble()))
+                            val gx1 = ((mx + slope * (minY - my)) / invW).toFloat().coerceIn(0f, 1f)
+                            val gy1 = (minY / invH).coerceIn(0f, 1f)
+                            val gx2 = ((mx + slope * (maxY - my)) / invW).toFloat().coerceIn(0f, 1f)
+                            val gy2 = (maxY / invH).coerceIn(0f, 1f)
+                            rawVertGuides.add(spanY.toDouble() to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = true))
                         }
                     }
                 }
@@ -284,6 +318,11 @@ object TextGridRectifier {
                         }
                         if (sqrt(errSq / tail) < 3.5) {
                             horizObs.add(SlopeObs(my, slope, spanX.toDouble()))
+                            val gx1 = (minX / invW).coerceIn(0f, 1f)
+                            val gy1 = ((my + slope * (minX - mx)) / invH).toFloat().coerceIn(0f, 1f)
+                            val gx2 = (maxX / invW).coerceIn(0f, 1f)
+                            val gy2 = ((my + slope * (maxX - mx)) / invH).toFloat().coerceIn(0f, 1f)
+                            rawRuleGuides.add(spanX.toDouble() to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = false))
                         }
                     }
                 }
@@ -416,6 +455,11 @@ object TextGridRectifier {
 
                 val yCenter = m * (first.minX + spanX * 0.5) + b
                 horizObs.add(SlopeObs(yCenter, m, spanX * 1.4))
+                val gx1 = (first.minX / invW).coerceIn(0f, 1f)
+                val gy1 = ((m * first.minX + b) / invH).toFloat().coerceIn(0f, 1f)
+                val gx2 = (last.maxX / invW).coerceIn(0f, 1f)
+                val gy2 = ((m * last.maxX + b) / invH).toFloat().coerceIn(0f, 1f)
+                rawTextGuides.add(spanX to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = false))
                 textLineCount++
                 lineStarts.add(first.cy.toDouble() to first.minX.toDouble())
                 lineEnds.add(last.cy.toDouble() to last.maxX.toDouble())
@@ -423,12 +467,32 @@ object TextGridRectifier {
         }
 
         // Step 5: First-letter & last-letter margin RANSAC (handles plain paragraphs without table lines)
-        fitMarginRansac(lineStarts, h)?.let { (meanX, k, spanY) ->
-            vertObs.add(SlopeObs(meanX, k, spanY * 0.9))
+        fitMarginRansac(lineStarts, h)?.let { mf ->
+            vertObs.add(SlopeObs(mf.meanX, mf.slope, mf.spanY * 0.9))
+            val gx1 = ((mf.slope * mf.minY + mf.c) / invW).toFloat().coerceIn(0f, 1f)
+            val gy1 = (mf.minY / invH).toFloat().coerceIn(0f, 1f)
+            val gx2 = ((mf.slope * mf.maxY + mf.c) / invW).toFloat().coerceIn(0f, 1f)
+            val gy2 = (mf.maxY / invH).toFloat().coerceIn(0f, 1f)
+            rawVertGuides.add(mf.spanY * 0.95 to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = true))
         }
-        fitMarginRansac(lineEnds, h)?.let { (meanX, k, spanY) ->
-            vertObs.add(SlopeObs(meanX, k, spanY * 0.8))
+        fitMarginRansac(lineEnds, h)?.let { mf ->
+            vertObs.add(SlopeObs(mf.meanX, mf.slope, mf.spanY * 0.8))
+            val gx1 = ((mf.slope * mf.minY + mf.c) / invW).toFloat().coerceIn(0f, 1f)
+            val gy1 = (mf.minY / invH).toFloat().coerceIn(0f, 1f)
+            val gx2 = ((mf.slope * mf.maxY + mf.c) / invW).toFloat().coerceIn(0f, 1f)
+            val gy2 = (mf.maxY / invH).toFloat().coerceIn(0f, 1f)
+            rawVertGuides.add(mf.spanY * 0.85 to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = true))
         }
+
+        // Prioritize character baselines + longest table rows (max 28) and longest vertical guides (max 10)
+        val horizontalGuides = (rawTextGuides.sortedByDescending { it.first }.take(20) +
+            rawRuleGuides.sortedByDescending { it.first }.take(14))
+            .map { it.second }
+            .take(28)
+        val verticalGuides = rawVertGuides
+            .sortedByDescending { it.first }
+            .map { it.second }
+            .take(10)
 
         // Step 6: Fit 2D slope fields and choose rigid rotation vs 2D print-flat homography
         if (horizObs.size < 2) {
@@ -438,7 +502,16 @@ object TextGridRectifier {
             } else {
                 "Proyeksi • ${formatDeg(dr.angleDegrees)}"
             }
-            return RectificationResult(dr.angleDegrees, null, textLineCount, 0, dr.confidence, summary)
+            return RectificationResult(
+                deskewAngleDeg = dr.angleDegrees,
+                rectifyQuad = null,
+                textLineCount = textLineCount,
+                verticalGuideCount = 0,
+                confidence = dr.confidence,
+                summary = summary,
+                horizontalGuides = horizontalGuides,
+                verticalGuides = verticalGuides
+            )
         }
 
         val hMinPos = horizObs.minOf { it.pos }
@@ -497,13 +570,16 @@ object TextGridRectifier {
         if (nonRigid >= 0.012) {
             val safeQuad = buildZeroClipRectifyQuad(ink, w, h, mTop, mBot, kL, kR)
             if (safeQuad != null) {
+                val refinedQuad = refineResidualAngleIfImproved(small, safeQuad)
                 return RectificationResult(
                     deskewAngleDeg = 0f,
-                    rectifyQuad = safeQuad,
+                    rectifyQuad = refinedQuad,
                     textLineCount = textLineCount,
                     verticalGuideCount = vertObs.size,
                     confidence = 2.2f,
-                    summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = vertObs.size)
+                    summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = vertObs.size),
+                    horizontalGuides = horizontalGuides,
+                    verticalGuides = verticalGuides
                 )
             }
         }
@@ -514,8 +590,61 @@ object TextGridRectifier {
             textLineCount = textLineCount,
             verticalGuideCount = vertObs.size,
             confidence = 1.8f,
-            summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = vertObs.size)
+            summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = vertObs.size),
+            horizontalGuides = horizontalGuides,
+            verticalGuides = verticalGuides
         )
+    }
+
+    /**
+     * Pass-2 precision check: warps the downsampled image with [candidate], checks residual skew
+     * via Radon projection, and gently rotates [candidate]'s 4 corners only if doing so strictly
+     * reduces residual skew while remaining a valid zero-clipping homography quad.
+     */
+    private fun refineResidualAngleIfImproved(small: ImageBuffer, candidate: CropQuad): CropQuad {
+        val w = small.width.toDouble()
+        val h = small.height.toDouble()
+        val maxX = (small.width - 1).toDouble()
+        val maxY = (small.height - 1).toDouble()
+
+        val warped1 = PerspectiveWarper.warpRectify(small, candidate)
+        val res1 = AutoDeskewer.detectSkewAngle(warped1)
+        val absRes1 = abs(res1.angleDegrees)
+        if (absRes1 < 0.25f || absRes1 > 2.2f || res1.confidence < 1.35f) {
+            return candidate
+        }
+
+        // Convert normalized quad corners into pixel space, rotate around centroid by -res1
+        val ptsPx = candidate.asList().map {
+            doubleArrayOf(it.x.toDouble() * maxX, it.y.toDouble() * maxY)
+        }
+        val cx = ptsPx.sumOf { it[0] } * 0.25
+        val cy = ptsPx.sumOf { it[1] } * 0.25
+        val rad = Math.toRadians((-res1.angleDegrees).toDouble())
+        val cosA = cos(rad)
+        val sinA = sin(rad)
+
+        val rotatedPx = Array(4) { i ->
+            val dx = ptsPx[i][0] - cx
+            val dy = ptsPx[i][1] - cy
+            doubleArrayOf(
+                cx + dx * cosA - dy * sinA,
+                cy + dx * sinA + dy * cosA
+            )
+        }
+        if (!isValidRectifyQuad(rotatedPx, w, h, marginFrac = 0.48)) {
+            return candidate
+        }
+
+        val refined = CropQuad(
+            topLeft = PointF2D((rotatedPx[0][0] / maxX).toFloat(), (rotatedPx[0][1] / maxY).toFloat()),
+            topRight = PointF2D((rotatedPx[1][0] / maxX).toFloat(), (rotatedPx[1][1] / maxY).toFloat()),
+            bottomRight = PointF2D((rotatedPx[2][0] / maxX).toFloat(), (rotatedPx[2][1] / maxY).toFloat()),
+            bottomLeft = PointF2D((rotatedPx[3][0] / maxX).toFloat(), (rotatedPx[3][1] / maxY).toFloat())
+        )
+        val warped2 = PerspectiveWarper.warpRectify(small, refined)
+        val res2 = AutoDeskewer.detectSkewAngle(warped2)
+        return if (abs(res2.angleDegrees) < absRes1 - 0.05f) refined else candidate
     }
 
     private fun buildZeroClipRectifyQuad(
@@ -779,7 +908,7 @@ object TextGridRectifier {
         return sorted.last().slope
     }
 
-    private fun fitMarginRansac(yxPts: List<Pair<Double, Double>>, h: Int): Triple<Double, Double, Double>? {
+    private fun fitMarginRansac(yxPts: List<Pair<Double, Double>>, h: Int): MarginFit? {
         val n = yxPts.size
         if (n < 5) return null
         val minDy = h * 0.15
@@ -822,17 +951,28 @@ object TextGridRectifier {
         val xs = DoubleArray(bestInliers)
         var idx = 0
         var meanX = 0.0
+        var inlierMinY = Double.MAX_VALUE
+        var inlierMaxY = -Double.MAX_VALUE
         for (p in yxPts) {
             if (abs(p.second - (bestK * p.first + bestC)) <= 4.5 && idx < bestInliers) {
                 ys[idx] = p.first
                 xs[idx] = p.second
                 meanX += p.second
+                if (p.first < inlierMinY) inlierMinY = p.first
+                if (p.first > inlierMaxY) inlierMaxY = p.first
                 idx++
             }
         }
         val fit = fitHuberLine(ys, xs, idx, delta = 1.5, iterations = 5) ?: return null
         if (abs(fit.first) >= 0.30) return null
-        return Triple(meanX / idx, fit.first, bestSpanY)
+        return MarginFit(
+            meanX = meanX / idx,
+            slope = fit.first,
+            spanY = bestSpanY,
+            c = fit.second,
+            minY = inlierMinY,
+            maxY = inlierMaxY
+        )
     }
 
     private fun estimateGrayBackground(gray: FloatArray, w: Int, h: Int): FloatArray {

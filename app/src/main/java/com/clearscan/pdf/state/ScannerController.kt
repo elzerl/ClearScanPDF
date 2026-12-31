@@ -3,9 +3,11 @@ package com.clearscan.pdf.state
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
+import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
 import com.clearscan.pdf.engine.ProcessingEngine
 import com.clearscan.pdf.engine.defaultParams
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +61,7 @@ class ScannerController(private val appContext: Context) {
     private var previewRenderJob: Job? = null
     private var enhanceFastJob: Job? = null
     private var enhanceHdJob: Job? = null
+    private var deskewAnimJob: Job? = null
     private var persistJob: Job? = null
 
     init {
@@ -261,6 +265,8 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun navigateHome() {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val ed = _uiState.value.screen as? Screen.Editor
         if (ed != null) {
             flushThumbnail(ed.docId, ed.pageId)
@@ -268,13 +274,15 @@ class ScannerController(private val appContext: Context) {
         _uiState.update {
             it.copy(
                 screen = Screen.Home,
-                editor = it.editor.copy(compareOriginal = false),
+                editor = it.editor.copy(compareOriginal = false, deskewAnim = null),
                 cropConfirm = CropConfirmState()
             )
         }
     }
 
     fun navigateBackFromEditor() {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val ed = _uiState.value.screen as? Screen.Editor
         if (ed != null) {
             flushThumbnail(ed.docId, ed.pageId)
@@ -282,7 +290,7 @@ class ScannerController(private val appContext: Context) {
                 _uiState.update {
                     it.copy(
                         screen = Screen.DocumentDetail(ed.docId),
-                        editor = it.editor.copy(compareOriginal = false),
+                        editor = it.editor.copy(compareOriginal = false, deskewAnim = null),
                         cropConfirm = CropConfirmState()
                     )
                 }
@@ -300,9 +308,11 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    fun openEditor(docId: String, pageId: String) {
+    fun openEditor(docId: String, pageId: String, autoAnimateDeskew: Boolean = false) {
         val doc = _uiState.value.findDocument(docId) ?: return
         val page = doc.pages.find { it.id == pageId } ?: return
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val prevEd = _uiState.value.screen as? Screen.Editor
         if (prevEd != null && prevEd.pageId != pageId) {
             flushThumbnail(prevEd.docId, prevEd.pageId)
@@ -318,11 +328,16 @@ class ScannerController(private val appContext: Context) {
                     isHdReady = false,
                     compareOriginal = false,
                     activeTab = EditorTab.MAGIC_COLOR,
-                    cropDraft = page.cropQuad
+                    cropDraft = page.cropQuad,
+                    deskewAnim = null
                 )
             )
         }
-        loadEditorPreview(docId, page, forceReloadSource = (cachedPageId != page.id))
+        if (autoAnimateDeskew) {
+            runAutoDeskewCurrent()
+        } else {
+            loadEditorPreview(docId, page, forceReloadSource = (cachedPageId != page.id))
+        }
     }
 
     fun openAdjacentPage(delta: Int) {
@@ -509,19 +524,18 @@ class ScannerController(private val appContext: Context) {
         val rot = cc.rotation90
 
         scope.launch {
-            _uiState.update { it.copy(busy = BusyState("Rata cetak & proses HD ${engine.label}...")) }
+            _uiState.update { it.copy(busy = BusyState("Menyiapkan potongan ${engine.label}...")) }
             try {
                 val updated = withContext(Dispatchers.Default) {
                     val srcBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(
                         File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM
                     )
                     val cropped = try {
-                        ProcessingEngine.processGeometry(srcBmp, rot, quad, 0f, engine, maxOutDim = 2200)
+                        ProcessingEngine.processGeometry(srcBmp, rot, quad, 0f, engine, maxOutDim = 1400)
                     } finally {
                         srcBmp.recycle()
                     }
                     try {
-                        val rect = ProcessingEngine.analyzeRectification(cropped)
                         val preset = if (ProcessingEngine.hasYellowPaperCast(cropped)) {
                             FilterPreset.MAGIC_COLOR
                         } else {
@@ -530,13 +544,14 @@ class ScannerController(private val appContext: Context) {
                         val next = page.copy(
                             rotation90 = rot,
                             cropQuad = quad,
-                            rectifyQuad = rect.rectifyQuad,
-                            autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
-                            deskewAngle = rect.deskewAngleDeg,
-                            detectedDeskewAngle = rect.deskewAngleDeg,
-                            detectedDeskewConfidence = rect.confidence,
-                            deskewSummary = rect.summary,
+                            rectifyQuad = null,
+                            autoDeskewEnabled = true,
+                            deskewAngle = 0f,
+                            detectedDeskewAngle = 0f,
+                            detectedDeskewConfidence = 0f,
+                            deskewSummary = "Menyiapkan Rata Cetak...",
                             enhanceParams = preset.defaultParams(),
+                            cleanParams = page.cleanParams.copy(eraseStrokes = emptyList()),
                             revision = page.revision + 1
                         )
                         regenerateThumbnailSync(next, engine)
@@ -547,7 +562,7 @@ class ScannerController(private val appContext: Context) {
                 }
                 updatePageInDocument(docId, updated)
                 _uiState.update { st -> st.copy(busy = null, cropConfirm = CropConfirmState()) }
-                openEditor(docId, updated.id)
+                openEditor(docId, updated.id, autoAnimateDeskew = true)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(busy = null, toastMessage = "Gagal memproses potongan: ${e.message}")
@@ -798,13 +813,13 @@ class ScannerController(private val appContext: Context) {
         val (docId, page) = currentEditorPage() ?: return
         val newParams = preset.defaultParams()
         updatePageInDocument(docId, page.copy(enhanceParams = newParams, revision = page.revision + 1))
-        rerenderTwoTierEnhance(docId, page.id, newParams)
+        rerenderTwoTierEnhance(docId, page.id, newParams, page.cleanParams)
     }
 
     fun updateEnhanceParams(params: EnhanceParams) {
         val (docId, page) = currentEditorPage() ?: return
         updatePageInDocument(docId, page.copy(enhanceParams = params, revision = page.revision + 1))
-        rerenderTwoTierEnhance(docId, page.id, params)
+        rerenderTwoTierEnhance(docId, page.id, params, page.cleanParams)
     }
 
     fun resetCurrentEnhanceParams() {
@@ -812,25 +827,194 @@ class ScannerController(private val appContext: Context) {
         updateEnhanceParams(page.enhanceParams.preset.defaultParams())
     }
 
+    fun setAutoCleanBlackMarks(enabled: Boolean) {
+        val (docId, page) = currentEditorPage() ?: return
+        val nextClean = page.cleanParams.copy(autoRemoveBlackMarks = enabled)
+        updatePageInDocument(docId, page.copy(cleanParams = nextClean, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, page.enhanceParams, nextClean)
+    }
+
+    fun setAutoCleanStrength(strength: Float) {
+        val (docId, page) = currentEditorPage() ?: return
+        val nextClean = page.cleanParams.copy(autoStrength = strength.coerceIn(0.25f, 1.0f))
+        updatePageInDocument(docId, page.copy(cleanParams = nextClean, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, page.enhanceParams, nextClean)
+    }
+
+    fun addEraseStroke(stroke: EraseStroke) {
+        if (stroke.points.isEmpty()) return
+        val (docId, page) = currentEditorPage() ?: return
+        val nextClean = page.cleanParams.copy(eraseStrokes = page.cleanParams.eraseStrokes + stroke)
+        updatePageInDocument(docId, page.copy(cleanParams = nextClean, revision = page.revision + 1))
+
+        val curBmp = _uiState.value.editor.processedBitmap
+        if (curBmp != null && !curBmp.isRecycled && _uiState.value.editor.pageId == page.id) {
+            enhanceFastJob?.cancel()
+            enhanceHdJob?.cancel()
+            scope.launch {
+                val stamped = withContext(Dispatchers.Default) {
+                    ProcessingEngine.stampSingleStroke(curBmp, stroke)
+                }
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(editor = st.editor.copy(processedBitmap = stamped, isRendering = false))
+                    } else st
+                }
+            }
+        } else {
+            rerenderTwoTierEnhance(docId, page.id, page.enhanceParams, nextClean)
+        }
+    }
+
+    fun undoEraseStroke() {
+        val (docId, page) = currentEditorPage() ?: return
+        if (page.cleanParams.eraseStrokes.isEmpty()) return
+        val nextClean = page.cleanParams.copy(eraseStrokes = page.cleanParams.eraseStrokes.dropLast(1))
+        updatePageInDocument(docId, page.copy(cleanParams = nextClean, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, page.enhanceParams, nextClean)
+    }
+
+    fun clearEraseStrokes() {
+        val (docId, page) = currentEditorPage() ?: return
+        if (page.cleanParams.eraseStrokes.isEmpty()) return
+        val nextClean = page.cleanParams.copy(eraseStrokes = emptyList())
+        updatePageInDocument(docId, page.copy(cleanParams = nextClean, revision = page.revision + 1))
+        rerenderTwoTierEnhance(docId, page.id, page.enhanceParams, nextClean)
+        showToast("Coretan kuas dihapus")
+    }
+
     fun runAutoDeskewCurrent() {
+        if (_uiState.value.editor.deskewAnim != null) return
         val (docId, page) = currentEditorPage() ?: return
         val engine = _uiState.value.engineMode
-        scope.launch {
-            _uiState.update { it.copy(editor = it.editor.copy(isRendering = true)) }
+        previewRenderJob?.cancel()
+        enhanceFastJob?.cancel()
+        enhanceHdJob?.cancel()
+        deskewAnimJob?.cancel()
+
+        deskewAnimJob = scope.launch {
             try {
-                val rect = withContext(Dispatchers.Default) {
-                    val bmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(page.sourceFilePath), maxDim = 2000)
-                    val cropped = try {
-                        ProcessingEngine.processGeometry(bmp, page.rotation90, page.cropQuad, 0f, engine, maxOutDim = 1800)
-                    } finally {
-                        bmp.recycle()
-                    }
+                // Phase 1: Decode pre-deskew crop and start scanning sweep
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(
+                            editor = st.editor.copy(
+                                isRendering = false,
+                                compareOriginal = false,
+                                deskewAnim = DeskewAnimationState(
+                                    phase = DeskewAnimPhase.SCANNING,
+                                    statusText = "1/3 Memindai baris huruf & garis kolom...",
+                                    detailText = "Menganalisis awal–akhir huruf & batas tabel",
+                                    beforeBitmap = st.editor.processedBitmap
+                                )
+                            )
+                        )
+                    } else st
+                }
+
+                val tScanStart = System.currentTimeMillis()
+                val rawScanData = withContext(Dispatchers.Default) {
+                    val fullRaw = AndroidBitmapAdapter.decodeNormalizedBitmap(
+                        File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM
+                    )
                     try {
-                        ProcessingEngine.analyzeRectification(cropped)
+                        val rawRotated = ProcessingEngine.rotate90Bitmap(fullRaw, page.rotation90)
+                        val uiRaw = scaleDownIfNeeded(rawRotated, 1600)
+                        if (rawRotated !== fullRaw && rawRotated !== uiRaw) rawRotated.recycle()
+
+                        val preCrop = ProcessingEngine.processGeometry(
+                            source = fullRaw,
+                            rotation90 = page.rotation90,
+                            cropQuad = page.cropQuad,
+                            deskewAngle = 0f,
+                            mode = engine,
+                            maxOutDim = 1600,
+                            rectifyQuad = null
+                        )
+                        val beforeBmp = ProcessingEngine.enhanceAndClean(
+                            preCrop, page.enhanceParams, page.cleanParams, engine
+                        )
+                        Triple(uiRaw, preCrop, beforeBmp)
                     } finally {
-                        cropped.recycle()
+                        fullRaw.recycle()
                     }
                 }
+                val (uiRaw, preCrop, beforeBmp) = rawScanData
+
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(
+                            editor = st.editor.copy(
+                                rawRotatedBitmap = uiRaw,
+                                processedBitmap = st.editor.processedBitmap ?: beforeBmp,
+                                originalBitmap = st.editor.originalBitmap ?: preCrop,
+                                deskewAnim = DeskewAnimationState(
+                                    phase = DeskewAnimPhase.SCANNING,
+                                    statusText = "1/3 Memindai baris huruf & garis kolom...",
+                                    detailText = "Menganalisis awal–akhir huruf & batas tabel",
+                                    beforeBitmap = beforeBmp
+                                )
+                            )
+                        )
+                    } else st
+                }
+
+                val rect = withContext(Dispatchers.Default) {
+                    ProcessingEngine.analyzeRectification(preCrop)
+                }
+                val elapsed1 = System.currentTimeMillis() - tScanStart
+                if (elapsed1 < 720L) delay(720L - elapsed1)
+
+                // Phase 2: Reveal detected character baselines & column guides while computing HD warp concurrently
+                val tGuideStart = System.currentTimeMillis()
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(
+                            editor = st.editor.copy(
+                                deskewAnim = DeskewAnimationState(
+                                    phase = DeskewAnimPhase.GUIDES_DETECTED,
+                                    statusText = "2/3 Garis teks & kolom terdeteksi",
+                                    detailText = rect.summary,
+                                    beforeBitmap = beforeBmp,
+                                    horizontalGuides = rect.horizontalGuides,
+                                    verticalGuides = rect.verticalGuides,
+                                    targetAngleDeg = rect.deskewAngleDeg,
+                                    is2DRectify = rect.rectifyQuad != null
+                                )
+                            )
+                        )
+                    } else st
+                }
+
+                val hdWarpDeferred = async(Dispatchers.Default) {
+                    val fullRaw = AndroidBitmapAdapter.decodeNormalizedBitmap(
+                        File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM
+                    )
+                    try {
+                        val hdGeom = ProcessingEngine.processGeometry(
+                            source = fullRaw,
+                            rotation90 = page.rotation90,
+                            cropQuad = page.cropQuad,
+                            deskewAngle = rect.deskewAngleDeg,
+                            mode = engine,
+                            maxOutDim = 2200,
+                            rectifyQuad = rect.rectifyQuad
+                        )
+                        val fastGeom = scaleDownIfNeeded(hdGeom, 1000)
+                        val afterBmp = ProcessingEngine.enhanceAndClean(
+                            hdGeom, page.enhanceParams, page.cleanParams, engine
+                        )
+                        Triple(hdGeom, fastGeom, afterBmp)
+                    } finally {
+                        fullRaw.recycle()
+                    }
+                }
+
+                val (hdGeom, fastGeom, afterBmp) = hdWarpDeferred.await()
+                val elapsed2 = System.currentTimeMillis() - tGuideStart
+                if (elapsed2 < 880L) delay(880L - elapsed2)
+
+                // Persist updated page & refresh two-tier geometry cache
                 val updated = page.copy(
                     rectifyQuad = rect.rectifyQuad,
                     autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
@@ -840,21 +1024,89 @@ class ScannerController(private val appContext: Context) {
                     deskewSummary = rect.summary,
                     revision = page.revision + 1
                 )
+                val rawKey = "${updated.id}|rot=${updated.rotation90}"
+                val geomKey = "$rawKey|crop=${updated.cropQuad}|rect=${updated.rectifyQuad}|skew=${updated.deskewAngle}|eng=$engine"
+                cachedRawRotated = uiRaw
+                cachedHdGeometry = hdGeom
+                cachedFastGeometry = fastGeom
+                cachedPageId = updated.id
+                cachedRawKey = rawKey
+                cachedGeometryKey = geomKey
+                cachedEngineMode = engine
+
                 updatePageInDocument(docId, updated)
-                loadEditorPreview(docId, updated, forceReloadSource = false)
+
+                // Phase 3: Smoothly align beforeBitmap -> afterBitmap
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(
+                            editor = st.editor.copy(
+                                rawRotatedBitmap = uiRaw,
+                                originalBitmap = hdGeom,
+                                processedBitmap = afterBmp,
+                                isRendering = false,
+                                isHdReady = true,
+                                deskewAnim = DeskewAnimationState(
+                                    phase = DeskewAnimPhase.ALIGNING,
+                                    statusText = "3/3 Menyejajarkan ke bidang rata cetak...",
+                                    detailText = if (rect.rectifyQuad != null) {
+                                        "Koreksi perspektif 2D (tanpa potong teks)"
+                                    } else {
+                                        "Meluruskan sudut ${formatAngle(rect.deskewAngleDeg)}"
+                                    },
+                                    beforeBitmap = beforeBmp,
+                                    afterBitmap = afterBmp,
+                                    horizontalGuides = rect.horizontalGuides,
+                                    verticalGuides = rect.verticalGuides,
+                                    targetAngleDeg = rect.deskewAngleDeg,
+                                    is2DRectify = rect.rectifyQuad != null
+                                )
+                            )
+                        )
+                    } else st
+                }
+                delay(820L)
+
+                // Phase 4: Completed confirmation pulse
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(
+                            editor = st.editor.copy(
+                                deskewAnim = st.editor.deskewAnim?.copy(
+                                    phase = DeskewAnimPhase.COMPLETED,
+                                    statusText = "Rata Cetak Selesai",
+                                    detailText = rect.summary
+                                )
+                            )
+                        )
+                    } else st
+                }
+                delay(650L)
+
+                _uiState.update { st ->
+                    if (st.editor.docId == docId && st.editor.pageId == page.id) {
+                        st.copy(editor = st.editor.copy(deskewAnim = null))
+                    } else st
+                }
                 showToast(rect.summary)
+            } catch (_: CancellationException) {
+                // Superseded by navigation or another edit
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
-                        editor = it.editor.copy(isRendering = false),
+                        editor = it.editor.copy(isRendering = false, deskewAnim = null),
                         toastMessage = "Gagal Rata Cetak: ${e.message}"
                     )
                 }
+            } finally {
+                deskewAnimJob = null
             }
         }
     }
 
     fun resetRectify2D() {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val (docId, page) = currentEditorPage() ?: return
         val updated = page.copy(
             rectifyQuad = null,
@@ -864,6 +1116,7 @@ class ScannerController(private val appContext: Context) {
             revision = page.revision + 1
         )
         updatePageInDocument(docId, updated)
+        _uiState.update { it.copy(editor = it.editor.copy(deskewAnim = null)) }
         loadEditorPreview(docId, updated, forceReloadSource = false)
         showToast("Rata 2D direset")
     }
@@ -882,6 +1135,8 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun rotate90(deltaDeg: Int) {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val (docId, page) = currentEditorPage() ?: return
         val nextRot = ((page.rotation90 + deltaDeg) % 360 + 360) % 360
         val updated = page.copy(
@@ -890,10 +1145,11 @@ class ScannerController(private val appContext: Context) {
             rectifyQuad = null,
             deskewAngle = 0f,
             deskewSummary = "",
+            cleanParams = page.cleanParams.copy(eraseStrokes = emptyList()),
             revision = page.revision + 1
         )
         updatePageInDocument(docId, updated)
-        _uiState.update { it.copy(editor = it.editor.copy(cropDraft = CropQuad.FULL)) }
+        _uiState.update { it.copy(editor = it.editor.copy(cropDraft = CropQuad.FULL, deskewAnim = null)) }
         loadEditorPreview(docId, updated, forceReloadSource = false)
     }
 
@@ -935,6 +1191,8 @@ class ScannerController(private val appContext: Context) {
     }
 
     fun applyCropDraft() {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         val (docId, page) = currentEditorPage() ?: return
         val draft = _uiState.value.editor.cropDraft.clamped().ordered()
         val updated = page.copy(
@@ -942,10 +1200,11 @@ class ScannerController(private val appContext: Context) {
             rectifyQuad = null,
             deskewAngle = 0f,
             deskewSummary = "",
+            cleanParams = page.cleanParams.copy(eraseStrokes = emptyList()),
             revision = page.revision + 1
         )
         updatePageInDocument(docId, updated)
-        _uiState.update { it.copy(editor = it.editor.copy(activeTab = EditorTab.MAGIC_COLOR, cropDraft = draft)) }
+        _uiState.update { it.copy(editor = it.editor.copy(activeTab = EditorTab.MAGIC_COLOR, cropDraft = draft, deskewAnim = null)) }
         loadEditorPreview(docId, updated, forceReloadSource = false)
         showToast("Potongan diterapkan")
     }
@@ -1272,7 +1531,9 @@ class ScannerController(private val appContext: Context) {
 
                     val rawOut = cachedRawRotated!!
                     val geomOut = cachedHdGeometry!!
-                    val enhanced = ProcessingEngine.enhance(geomOut, page.enhanceParams, engine)
+                    val enhanced = ProcessingEngine.enhanceAndClean(
+                        geomOut, page.enhanceParams, page.cleanParams, engine
+                    )
                     Triple(rawOut, geomOut, enhanced)
                 }
 
@@ -1302,7 +1563,12 @@ class ScannerController(private val appContext: Context) {
         }
     }
 
-    private fun rerenderTwoTierEnhance(docId: String, pageId: String, params: EnhanceParams) {
+    private fun rerenderTwoTierEnhance(
+        docId: String,
+        pageId: String,
+        params: EnhanceParams,
+        cleanParams: CleanParams = CleanParams()
+    ) {
         val fastGeom = cachedFastGeometry
         val hdGeom = cachedHdGeometry
         val engine = _uiState.value.engineMode
@@ -1318,10 +1584,10 @@ class ScannerController(private val appContext: Context) {
         enhanceFastJob = scope.launch {
             try {
                 val fastBmp = withContext(Dispatchers.Default) {
-                    ProcessingEngine.enhance(fastGeom, params, engine)
+                    ProcessingEngine.enhanceAndClean(fastGeom, params, cleanParams, engine)
                 }
                 _uiState.update { st ->
-                    if (st.editor.docId == docId && st.editor.pageId == pageId) {
+                    if (st.editor.docId == docId && st.editor.pageId == pageId && st.editor.deskewAnim == null) {
                         st.copy(
                             editor = st.editor.copy(
                                 processedBitmap = fastBmp,
@@ -1340,10 +1606,10 @@ class ScannerController(private val appContext: Context) {
             delay(180)
             try {
                 val hdBmp = withContext(Dispatchers.Default) {
-                    ProcessingEngine.enhance(hdGeom, params, engine)
+                    ProcessingEngine.enhanceAndClean(hdGeom, params, cleanParams, engine)
                 }
                 _uiState.update { st ->
-                    if (st.editor.docId == docId && st.editor.pageId == pageId) {
+                    if (st.editor.docId == docId && st.editor.pageId == pageId && st.editor.deskewAnim == null) {
                         st.copy(
                             editor = st.editor.copy(
                                 processedBitmap = hdBmp,
@@ -1389,7 +1655,8 @@ class ScannerController(private val appContext: Context) {
                 enhanceParams = page.enhanceParams,
                 mode = engine,
                 maxOutDim = 480,
-                rectifyQuad = page.rectifyQuad
+                rectifyQuad = page.rectifyQuad,
+                cleanParams = page.cleanParams
             )
         } finally {
             decoded.recycle()
@@ -1411,6 +1678,8 @@ class ScannerController(private val appContext: Context) {
         previewRenderJob?.cancel()
         enhanceFastJob?.cancel()
         enhanceHdJob?.cancel()
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
         cachedPageId = null
         cachedEngineMode = null
         cachedGeometryKey = null

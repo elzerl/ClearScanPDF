@@ -1,7 +1,9 @@
 package com.clearscan.pdf.state
 
 import android.graphics.Bitmap
+import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.DeskewGuideLine
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.FilterPreset
@@ -24,6 +26,7 @@ data class ScannedPage(
     val detectedDeskewConfidence: Float = 0f,
     val deskewSummary: String = "",
     val enhanceParams: EnhanceParams = FilterPreset.AI_CLARITY.defaultParams(),
+    val cleanParams: CleanParams = CleanParams(),
     val revision: Int = 0
 )
 
@@ -50,10 +53,30 @@ sealed interface Screen {
 }
 
 enum class EditorTab(val label: String) {
-    MAGIC_COLOR("Magic Color"),
-    DESKEW("Rata Cetak"),
+    MAGIC_COLOR("Filter"),
+    DESKEW("Rata"),
+    CLEAN("Bersih"),
     CROP("Potong")
 }
+
+enum class DeskewAnimPhase {
+    SCANNING,
+    GUIDES_DETECTED,
+    ALIGNING,
+    COMPLETED
+}
+
+data class DeskewAnimationState(
+    val phase: DeskewAnimPhase,
+    val statusText: String,
+    val detailText: String = "",
+    val beforeBitmap: Bitmap? = null,
+    val afterBitmap: Bitmap? = null,
+    val horizontalGuides: List<DeskewGuideLine> = emptyList(),
+    val verticalGuides: List<DeskewGuideLine> = emptyList(),
+    val targetAngleDeg: Float = 0f,
+    val is2DRectify: Boolean = false
+)
 
 data class BusyState(
     val message: String,
@@ -93,7 +116,8 @@ data class EditorPreviewState(
     val isHdReady: Boolean = false,
     val compareOriginal: Boolean = false,
     val activeTab: EditorTab = EditorTab.MAGIC_COLOR,
-    val cropDraft: CropQuad = CropQuad.FULL
+    val cropDraft: CropQuad = CropQuad.FULL,
+    val deskewAnim: DeskewAnimationState? = null
 )
 
 data class ScannerUiState(

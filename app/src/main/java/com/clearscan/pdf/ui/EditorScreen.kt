@@ -27,32 +27,40 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pinch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +69,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -90,9 +100,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
+import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
 import com.clearscan.pdf.state.EditorPreviewState
 import com.clearscan.pdf.state.EditorTab
@@ -134,6 +146,11 @@ fun EditorScreen(
     onResetRectify2D: () -> Unit,
     onSetManualDeskew: (Float) -> Unit,
     onRotate90: (Int) -> Unit,
+    onToggleAutoClean: (Boolean) -> Unit,
+    onAutoCleanStrength: (Float) -> Unit,
+    onCommitEraseStroke: (EraseStroke) -> Unit,
+    onUndoEraseStroke: () -> Unit,
+    onClearEraseStrokes: () -> Unit,
     onUpdateCropDraft: (CropQuad) -> Unit,
     onAutoDetectCrop: () -> Unit,
     onSetFullCrop: () -> Unit,
@@ -142,7 +159,11 @@ fun EditorScreen(
     // Start minimized so the user gets an unobstructed PDF reading view immediately
     var controlsExpanded by remember(page.id) { mutableStateOf(false) }
     var magneticSnap by remember { mutableStateOf(true) }
-    val showExpandedPanel = controlsExpanded || preview.activeTab == EditorTab.CROP
+    var eraseBrushMode by remember(page.id) { mutableStateOf(true) }
+    var eraseBrushRadius by remember(page.id) { mutableFloatStateOf(0.032f) }
+    val showExpandedPanel = controlsExpanded ||
+        preview.activeTab == EditorTab.CROP ||
+        preview.activeTab == EditorTab.CLEAN
 
     Scaffold(
         containerColor = Color(0xFF0F172A),
@@ -250,7 +271,12 @@ fun EditorScreen(
                     .background(Color(0xFF1E293B)),
                 contentAlignment = Alignment.Center
             ) {
-                if (preview.activeTab == EditorTab.CROP && preview.rawRotatedBitmap != null) {
+                if (preview.deskewAnim != null) {
+                    DeskewProcessOverlay(
+                        anim = preview.deskewAnim,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (preview.activeTab == EditorTab.CROP && preview.rawRotatedBitmap != null) {
                     CropOverlayCanvas(
                         bitmap = preview.rawRotatedBitmap,
                         quad = preview.cropDraft,
@@ -260,6 +286,36 @@ fun EditorScreen(
                             .fillMaxSize()
                             .padding(16.dp)
                     )
+                } else if (preview.activeTab == EditorTab.CLEAN && !preview.compareOriginal) {
+                    ManualEraseOverlayCanvas(
+                        bitmap = preview.processedBitmap,
+                        pageKey = page.id,
+                        brushMode = eraseBrushMode,
+                        brushRadiusNorm = eraseBrushRadius,
+                        onCommitStroke = onCommitEraseStroke,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    val cleanPill = buildString {
+                        append(page.enhanceParams.preset.label)
+                        if (page.cleanParams.autoRemoveBlackMarks) append(" • Auto Bersih")
+                        val count = page.cleanParams.eraseStrokes.size
+                        if (count > 0) append(" • $count kuas")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    ) {
+                        Text(
+                            text = cleanPill,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                 } else {
                     val activeBitmap = if (preview.compareOriginal) {
                         preview.originalBitmap
@@ -283,7 +339,8 @@ fun EditorScreen(
                             abs(page.deskewAngle) >= 0.1f -> " • ${ScannerController.formatAngle(page.deskewAngle)}"
                             else -> ""
                         }
-                        "${page.enhanceParams.preset.label}$anglePart"
+                        val cleanPart = if (page.cleanParams.isActive) " • Bersih" else ""
+                        "${page.enhanceParams.preset.label}$anglePart$cleanPart"
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -319,7 +376,7 @@ fun EditorScreen(
                     }
                 }
 
-                if (preview.isRendering) {
+                if (preview.isRendering && preview.deskewAnim == null) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = Color.Black.copy(alpha = 0.55f),
@@ -358,27 +415,27 @@ fun EditorScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (!showExpandedPanel) {
-                        // Compact minimized bar for clean reading
+                        // Compact minimized bar for clean reading (Ubah + 4 icon-above-label chips)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Button(
                                 onClick = { controlsExpanded = true },
                                 shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = TealPrimary,
                                     contentColor = Color.White
                                 ),
-                                modifier = Modifier.height(38.dp)
+                                modifier = Modifier.height(44.dp)
                             ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Ubah", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
+                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Ubah", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
                             }
 
                             MinimizedTabChip(
@@ -397,6 +454,16 @@ fun EditorScreen(
                                 selected = preview.activeTab == EditorTab.DESKEW,
                                 onClick = {
                                     onSelectTab(EditorTab.DESKEW)
+                                    controlsExpanded = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MinimizedTabChip(
+                                icon = Icons.Rounded.CleaningServices,
+                                label = "Bersih",
+                                selected = preview.activeTab == EditorTab.CLEAN || page.cleanParams.isActive,
+                                onClick = {
+                                    onSelectTab(EditorTab.CLEAN)
                                     controlsExpanded = true
                                 },
                                 modifier = Modifier.weight(1f)
@@ -424,7 +491,7 @@ fun EditorScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            if (preview.activeTab == EditorTab.CROP) {
+                                            if (preview.activeTab == EditorTab.CROP || preview.activeTab == EditorTab.CLEAN) {
                                                 onSelectTab(EditorTab.MAGIC_COLOR)
                                             }
                                             controlsExpanded = false
@@ -473,6 +540,7 @@ fun EditorScreen(
                                         val icon = when (tab) {
                                             EditorTab.MAGIC_COLOR -> Icons.Rounded.AutoFixHigh
                                             EditorTab.DESKEW -> Icons.Rounded.Straighten
+                                            EditorTab.CLEAN -> Icons.Rounded.CleaningServices
                                             EditorTab.CROP -> Icons.Rounded.Crop
                                         }
                                         Tab(
@@ -481,13 +549,14 @@ fun EditorScreen(
                                             text = {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
-                                                    Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
                                                     Text(
                                                         text = tab.label,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        maxLines = 1
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
@@ -508,10 +577,23 @@ fun EditorScreen(
 
                                     EditorTab.DESKEW -> DeskewPanel(
                                         page = page,
+                                        isAnimating = preview.deskewAnim != null,
                                         onRunAutoDeskew = onRunAutoDeskew,
                                         onResetRectify2D = onResetRectify2D,
                                         onSetManualDeskew = onSetManualDeskew,
                                         onRotate90 = onRotate90
+                                    )
+
+                                    EditorTab.CLEAN -> CleanPanel(
+                                        cleanParams = page.cleanParams,
+                                        brushMode = eraseBrushMode,
+                                        brushRadiusNorm = eraseBrushRadius,
+                                        onToggleAutoClean = onToggleAutoClean,
+                                        onAutoCleanStrength = onAutoCleanStrength,
+                                        onSetBrushMode = { eraseBrushMode = it },
+                                        onBrushRadiusChange = { eraseBrushRadius = it },
+                                        onUndoStroke = onUndoEraseStroke,
+                                        onClearStrokes = onClearEraseStrokes
                                     )
 
                                     EditorTab.CROP -> CropPanel(
@@ -544,29 +626,29 @@ private fun MinimizedTabChip(
         color = if (selected) TealContainer else SurfaceMuted,
         border = BorderStroke(1.dp, if (selected) TealPrimary.copy(alpha = 0.35f) else SlateBorder),
         modifier = modifier
-            .height(38.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
-        Row(
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 6.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 3.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (selected) TealDark else SlateInk,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(Modifier.width(4.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     color = if (selected) TealOnContainer else SlateInk,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -893,6 +975,7 @@ private fun EnhanceSliderRow(
 @Composable
 private fun DeskewPanel(
     page: ScannedPage,
+    isAnimating: Boolean,
     onRunAutoDeskew: () -> Unit,
     onResetRectify2D: () -> Unit,
     onSetManualDeskew: (Float) -> Unit,
@@ -909,15 +992,26 @@ private fun DeskewPanel(
     ) {
         Button(
             onClick = onRunAutoDeskew,
+            enabled = !isAnimating,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = TealPrimary, contentColor = Color.White)
         ) {
-            Icon(Icons.Rounded.Straighten, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Rata Cetak Otomatis (Teks & Tabel)", fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (isAnimating) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Sedang Menyejajarkan...", fontWeight = FontWeight.SemiBold, maxLines = 1)
+            } else {
+                Icon(Icons.Rounded.Straighten, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Rata Cetak Otomatis (Teks & Tabel)", fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
         }
 
         Surface(
@@ -1031,6 +1125,269 @@ private fun DeskewPanel(
                 Spacer(Modifier.width(6.dp))
                 Text("Putar +90°")
             }
+        }
+    }
+}
+
+@Composable
+private fun CleanPanel(
+    cleanParams: CleanParams,
+    brushMode: Boolean,
+    brushRadiusNorm: Float,
+    onToggleAutoClean: (Boolean) -> Unit,
+    onAutoCleanStrength: (Float) -> Unit,
+    onSetBrushMode: (Boolean) -> Unit,
+    onBrushRadiusChange: (Float) -> Unit,
+    onUndoStroke: () -> Unit,
+    onClearStrokes: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(292.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Section 1: Optional Automatic Black-Mark Removal (OFF by default)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (cleanParams.autoRemoveBlackMarks) TealContainer.copy(alpha = 0.55f) else SurfaceMuted,
+            border = BorderStroke(
+                1.dp,
+                if (cleanParams.autoRemoveBlackMarks) TealPrimary.copy(alpha = 0.35f) else SlateBorder
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Hapus Hitam Otomatis (Opsional)",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = SlateInk,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFB45309),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Matikan jika ada teks pinggir ikut terhapus.",
+                                style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF92400E))
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = cleanParams.autoRemoveBlackMarks,
+                        onCheckedChange = onToggleAutoClean,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = TealPrimary
+                        )
+                    )
+                }
+
+                if (cleanParams.autoRemoveBlackMarks) {
+                    EnhanceSliderRow(
+                        icon = Icons.Rounded.CleaningServices,
+                        label = "Jangkauan Bersih",
+                        value = cleanParams.autoStrength,
+                        valueRange = 0.25f..1.0f,
+                        valueText = "${(cleanParams.autoStrength * 100).roundToInt()}%",
+                        onValueChange = onAutoCleanStrength
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = SlateBorder)
+
+        // Section 2: Manual White-Out Brush (Zoom-preserving)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Kuas Hapus Manual",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = SlateInk,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+            if (cleanParams.eraseStrokes.isNotEmpty()) {
+                Text(
+                    text = "${cleanParams.eraseStrokes.size} coretan",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TealDark, fontWeight = FontWeight.Medium)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ModeToggleChip(
+                icon = Icons.Rounded.Brush,
+                label = "Kuas Hapus",
+                selected = brushMode,
+                onClick = { onSetBrushMode(true) },
+                modifier = Modifier.weight(1f)
+            )
+            ModeToggleChip(
+                icon = Icons.Rounded.Pinch,
+                label = "Zoom / Geser",
+                selected = !brushMode,
+                onClick = { onSetBrushMode(false) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BrushSizeChip("Kecil", 6.dp, abs(brushRadiusNorm - 0.018f) < 0.006f, { onBrushRadiusChange(0.018f) }, Modifier.weight(1f))
+            BrushSizeChip("Sedang", 10.dp, abs(brushRadiusNorm - 0.032f) < 0.008f, { onBrushRadiusChange(0.032f) }, Modifier.weight(1f))
+            BrushSizeChip("Besar", 14.dp, abs(brushRadiusNorm - 0.056f) < 0.012f, { onBrushRadiusChange(0.056f) }, Modifier.weight(1f))
+        }
+
+        EnhanceSliderRow(
+            icon = Icons.Rounded.Brush,
+            label = "Ukuran Kuas",
+            value = brushRadiusNorm,
+            valueRange = 0.010f..0.085f,
+            valueText = "${(brushRadiusNorm * 1000).roundToInt()}",
+            onValueChange = onBrushRadiusChange
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onUndoStroke,
+                enabled = cleanParams.eraseStrokes.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SlateBorder)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (cleanParams.eraseStrokes.isEmpty()) "Undo" else "Undo (${cleanParams.eraseStrokes.size})",
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            OutlinedButton(
+                onClick = onClearStrokes,
+                enabled = cleanParams.eraseStrokes.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SlateBorder)
+            ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Reset Kuas", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeToggleChip(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) TealPrimary else SurfaceMuted,
+        border = BorderStroke(1.dp, if (selected) TealPrimary else SlateBorder),
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else SlateInk,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = if (selected) Color.White else SlateInk,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrushSizeChip(
+    label: String,
+    dotSize: androidx.compose.ui.unit.Dp,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) TealContainer else SurfaceMuted,
+        border = BorderStroke(1.dp, if (selected) TealPrimary else SlateBorder),
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .background(if (selected) TealPrimary else SlateSubtle, CircleShape)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = if (selected) TealOnContainer else SlateInk,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1
+            )
         }
     }
 }

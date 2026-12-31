@@ -1,11 +1,15 @@
 package com.clearscan.pdf.engine
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import com.clearscan.pdf.io.AndroidBitmapAdapter.toBitmap
 import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
-import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -79,6 +83,148 @@ object ProcessingEngine {
         return MagicColorProcessor.enhance(buf, params).toBitmap()
     }
 
+    /**
+     * Applies optional auto black-mark cleanup and manual white-out brush strokes
+     * onto a mutable copy of [enhancedBitmap]. Returns [enhancedBitmap] untouched
+     * when [cleanParams] is inactive.
+     */
+    fun applyClean(enhancedBitmap: Bitmap, cleanParams: CleanParams): Bitmap {
+        if (!cleanParams.isActive) return enhancedBitmap
+        val w = enhancedBitmap.width
+        val h = enhancedBitmap.height
+        val out = enhancedBitmap.copy(Bitmap.Config.ARGB_8888, true)
+
+        if (cleanParams.autoRemoveBlackMarks) {
+            val longest = max(w, h)
+            val small = if (longest > 860) {
+                val ratio = 860f / longest.toFloat()
+                Bitmap.createScaledBitmap(
+                    enhancedBitmap,
+                    max(1, (w * ratio).roundToInt()),
+                    max(1, (h * ratio).roundToInt()),
+                    true
+                )
+            } else {
+                enhancedBitmap
+            }
+            val mask = try {
+                BlackMarkCleaner.computeAutoMask(small.toImageBuffer(), cleanParams.autoStrength)
+            } finally {
+                if (small !== enhancedBitmap) small.recycle()
+            }
+
+            val mw = mask.width
+            val mh = mask.height
+            val alphaData = mask.alpha
+            val rowBuf = IntArray(w)
+            val sxScale = if (w > 1) (mw - 1).toFloat() / (w - 1).toFloat() else 0f
+            val syScale = if (h > 1) (mh - 1).toFloat() / (h - 1).toFloat() else 0f
+
+            for (y in 0 until h) {
+                out.getPixels(rowBuf, 0, w, 0, y, w, 1)
+                val fyTotal = y * syScale
+                val y0 = floor(fyTotal).toInt().coerceIn(0, mh - 1)
+                val y1 = min(y0 + 1, mh - 1)
+                val fy = fyTotal - y0
+                val ify = 1f - fy
+                val r0 = y0 * mw
+                val r1 = y1 * mw
+                var modified = false
+                for (x in 0 until w) {
+                    val fxTotal = x * sxScale
+                    val x0 = floor(fxTotal).toInt().coerceIn(0, mw - 1)
+                    val x1 = min(x0 + 1, mw - 1)
+                    val fx = fxTotal - x0
+                    val ifx = 1f - fx
+                    val a = ifx * ify * alphaData[r0 + x0] +
+                        fx * ify * alphaData[r0 + x1] +
+                        ifx * fy * alphaData[r1 + x0] +
+                        fx * fy * alphaData[r1 + x1]
+                    if (a <= 0.004f) continue
+                    modified = true
+                    if (a >= 0.996f) {
+                        rowBuf[x] = Color.WHITE
+                    } else {
+                        val c = rowBuf[x]
+                        val r = (c ushr 16) and 0xFF
+                        val g = (c ushr 8) and 0xFF
+                        val b = c and 0xFF
+                        val nr = (r + (255 - r) * a).roundToInt().coerceIn(0, 255)
+                        val ng = (g + (255 - g) * a).roundToInt().coerceIn(0, 255)
+                        val nb = (b + (255 - b) * a).roundToInt().coerceIn(0, 255)
+                        rowBuf[x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    }
+                }
+                if (modified) {
+                    out.setPixels(rowBuf, 0, w, 0, y, w, 1)
+                }
+            }
+        }
+
+        if (cleanParams.eraseStrokes.isNotEmpty()) {
+            drawEraseStrokesOnBitmap(out, cleanParams.eraseStrokes)
+        }
+        return out
+    }
+
+    /**
+     * Stamps a single new manual white-out brush stroke onto a copy of [sourceBitmap]
+     * for instant zero-flicker Editor feedback.
+     */
+    fun stampSingleStroke(sourceBitmap: Bitmap, stroke: EraseStroke): Bitmap {
+        val out = sourceBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        drawEraseStrokesOnBitmap(out, listOf(stroke))
+        return out
+    }
+
+    private fun drawEraseStrokesOnBitmap(target: Bitmap, strokes: List<EraseStroke>) {
+        val w = target.width
+        val h = target.height
+        val minDim = min(w, h).toFloat()
+        val canvas = Canvas(target)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        for (stroke in strokes) {
+            if (stroke.points.isEmpty()) continue
+            val rad = (stroke.radiusNorm * minDim).coerceAtLeast(1f)
+            if (stroke.points.size == 1) {
+                val p = stroke.points[0]
+                canvas.drawCircle(p.x * (w - 1), p.y * (h - 1), rad, fillPaint)
+            } else {
+                strokePaint.strokeWidth = rad * 2f
+                val path = android.graphics.Path()
+                val p0 = stroke.points[0]
+                path.moveTo(p0.x * (w - 1), p0.y * (h - 1))
+                for (i in 1 until stroke.points.size) {
+                    val p = stroke.points[i]
+                    path.lineTo(p.x * (w - 1), p.y * (h - 1))
+                }
+                canvas.drawPath(path, strokePaint)
+            }
+        }
+    }
+
+    fun enhanceAndClean(
+        geometryBitmap: Bitmap,
+        params: EnhanceParams,
+        cleanParams: CleanParams = CleanParams(),
+        mode: EngineMode = EngineMode.OPENCV_AI_HD
+    ): Bitmap {
+        val enhanced = enhance(geometryBitmap, params, mode)
+        if (!cleanParams.isActive) return enhanced
+        val cleaned = applyClean(enhanced, cleanParams)
+        if (cleaned !== enhanced) enhanced.recycle()
+        return cleaned
+    }
+
     fun processFull(
         source: Bitmap,
         rotation90: Int,
@@ -87,11 +233,12 @@ object ProcessingEngine {
         enhanceParams: EnhanceParams,
         mode: EngineMode = EngineMode.OPENCV_AI_HD,
         maxOutDim: Int = 0,
-        rectifyQuad: CropQuad? = null
+        rectifyQuad: CropQuad? = null,
+        cleanParams: CleanParams = CleanParams()
     ): Bitmap {
         val geom = processGeometry(source, rotation90, cropQuad, deskewAngle, mode, maxOutDim, rectifyQuad)
         return try {
-            enhance(geom, enhanceParams, mode)
+            enhanceAndClean(geom, enhanceParams, cleanParams, mode)
         } finally {
             if (geom !== source) geom.recycle()
         }

@@ -35,9 +35,11 @@ object DocumentPipeline {
         cropQuad: CropQuad,
         deskewAngle: Float,
         enhanceParams: EnhanceParams,
-        rectifyQuad: CropQuad? = null
+        rectifyQuad: CropQuad? = null,
+        cleanParams: CleanParams = CleanParams()
     ): ImageBuffer {
         val geometry = processGeometry(source, rotation90, cropQuad, deskewAngle, rectifyQuad)
-        return MagicColorProcessor.enhance(geometry, enhanceParams)
+        val enhanced = MagicColorProcessor.enhance(geometry, enhanceParams)
+        return BlackMarkCleaner.apply(enhanced, cleanParams)
     }
 }

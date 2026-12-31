@@ -1,14 +1,18 @@
 package com.clearscan.pdf.io
 
+import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.EnhanceParams
+import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
 import com.clearscan.pdf.engine.PointF2D
 import com.clearscan.pdf.state.ScanDocument
 import com.clearscan.pdf.state.ScannedPage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentRepositoryTest {
@@ -54,6 +58,16 @@ class DocumentRepositoryTest {
                         inkDetail = 0.68f,
                         colorVibrance = 0.58f
                     ),
+                    cleanParams = CleanParams(
+                        autoRemoveBlackMarks = true,
+                        autoStrength = 0.72f,
+                        eraseStrokes = listOf(
+                            EraseStroke(
+                                points = listOf(PointF2D(0.05f, 0.10f), PointF2D(0.09f, 0.25f)),
+                                radiusNorm = 0.04f
+                            )
+                        )
+                    ),
                     revision = 3
                 ),
                 ScannedPage(
@@ -95,15 +109,34 @@ class DocumentRepositoryTest {
         assertEquals("Rata 2D • 14 baris & 4 garis", rp1.deskewSummary)
         assertEquals(FilterPreset.AI_CLARITY, rp1.enhanceParams.preset)
         assertEquals(0.96f, rp1.enhanceParams.paperWhiten, 1e-4f)
+        assertTrue(rp1.cleanParams.autoRemoveBlackMarks)
+        assertEquals(0.72f, rp1.cleanParams.autoStrength, 1e-4f)
+        assertEquals(1, rp1.cleanParams.eraseStrokes.size)
+        assertEquals(0.04f, rp1.cleanParams.eraseStrokes[0].radiusNorm, 1e-4f)
+        assertEquals(2, rp1.cleanParams.eraseStrokes[0].points.size)
+        assertEquals(0.09f, rp1.cleanParams.eraseStrokes[0].points[1].x, 1e-4f)
         assertEquals(3, rp1.revision)
 
         val rp2 = r1.pages[1]
         assertNull(rp2.rectifyQuad)
         assertEquals(-1.2f, rp2.deskewAngle, 1e-4f)
+        assertFalse(rp2.cleanParams.autoRemoveBlackMarks)
+        assertTrue(rp2.cleanParams.eraseStrokes.isEmpty())
 
         val r2 = parsed[1]
         assertEquals(doc2.title, r2.title)
         assertNull(r2.lastExportedPdfName)
         assertEquals(0, r2.pages.size)
+    }
+
+    @Test
+    fun legacyJsonWithoutCleanParamsDefaultsSafelyToOff() {
+        val legacy = """[{"id":"d1","title":"Legacy","createdAtMillis":1,"updatedAtMillis":1,"lastExportedPdfName":null,"pages":[{"id":"p1","sourceFilePath":"/tmp/a.jpg","thumbnailPath":"","sourceWidth":100,"sourceHeight":200,"rotation90":0,"cropQuad":[0,0,1,0,1,1,0,1],"rectifyQuad":null,"autoDeskewEnabled":true,"deskewAngle":0,"detectedDeskewAngle":0,"detectedDeskewConfidence":0,"deskewSummary":"","enhanceParams":{"preset":"MAGIC_COLOR","paperWhiten":0.96,"brightness":0,"contrast":0.34,"inkDetail":0.65,"colorVibrance":0.6},"revision":1}]}]"""
+        val parsed = DocumentRepository.deserializeDocuments(legacy)
+        assertEquals(1, parsed.size)
+        val cp = parsed[0].pages[0].cleanParams
+        assertFalse(cp.autoRemoveBlackMarks)
+        assertEquals(0.65f, cp.autoStrength, 1e-4f)
+        assertTrue(cp.eraseStrokes.isEmpty())
     }
 }
