@@ -333,6 +333,33 @@ object PdfIoManager {
         }
     }
 
+    fun sharePdfs(context: Context, files: List<File>) {
+        val existing = files.filter { it.exists() }
+        if (existing.isEmpty()) {
+            Toast.makeText(context, "File PDF tidak ditemukan.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (existing.size == 1) {
+            sharePdf(context, existing.first())
+            return
+        }
+        val uris = ArrayList<Uri>(existing.map {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+        })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "application/pdf"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, "${existing.size} File PDF ClearScan")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Bagikan ${existing.size} PDF")
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Tidak ada aplikasi untuk membagikan PDF.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun openPdf(context: Context, file: File) {
         if (!file.exists()) {
             Toast.makeText(context, "File PDF tidak ditemukan.", Toast.LENGTH_SHORT).show()

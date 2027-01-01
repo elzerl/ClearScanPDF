@@ -84,16 +84,26 @@ data class BusyState(
     val total: Int = 0
 )
 
+enum class BatchExportMode(val label: String) {
+    SEPARATE_PDFS("PDF Terpisah"),
+    MERGE_SINGLE_PDF("Gabung 1 PDF")
+}
+
 data class ExportDialogState(
     val visible: Boolean = false,
-    val targetDocId: String? = null,
+    val targetDocIds: List<String> = emptyList(),
     val suggestedFileName: String = "",
+    val batchMode: BatchExportMode = BatchExportMode.SEPARATE_PDFS,
     val exporting: Boolean = false,
     val progressCurrent: Int = 0,
     val progressTotal: Int = 0,
-    val result: ExportedPdfInfo? = null,
+    val progressLabel: String = "",
+    val results: List<ExportedPdfInfo> = emptyList(),
     val error: String? = null
-)
+) {
+    val isBatch: Boolean get() = targetDocIds.size > 1
+    val result: ExportedPdfInfo? get() = results.singleOrNull()
+}
 
 data class CropConfirmState(
     val docId: String? = null,

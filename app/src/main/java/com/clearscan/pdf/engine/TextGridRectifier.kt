@@ -70,6 +70,12 @@ object TextGridRectifier {
         val maxY: Double
     )
 
+    private data class FieldConsensus(
+        val inlierWeightFrac: Double,
+        val weightedMedianResidual: Double,
+        val inlierCount: Int
+    )
+
     private class Glyph(
         var minX: Int,
         var maxX: Int,
@@ -432,6 +438,16 @@ object TextGridRectifier {
                 val spanX = (last.maxX - first.minX).toDouble()
                 if (spanX < minLineSpan) continue
 
+                val inkSpanRatio = ln.glyphs.sumOf { it.w }.toDouble() / max(1.0, spanX)
+                if (inkSpanRatio < 0.22) continue
+
+                val gaps = DoubleArray(ln.glyphs.size - 1) { k ->
+                    (ln.glyphs[k + 1].minX - ln.glyphs[k].maxX).toDouble().coerceAtLeast(0.0)
+                }
+                gaps.sort()
+                val medGap = gaps[gaps.size / 2]
+                if (medGap > medH * 3.0) continue
+
                 val gCount = ln.glyphs.size
                 val xs = DoubleArray(gCount) { ln.glyphs[it].cx.toDouble() }
                 val ys = DoubleArray(gCount) { ln.glyphs[it].maxY.toDouble() }
@@ -451,7 +467,9 @@ object TextGridRectifier {
                         inliers++
                     }
                 }
-                if (inliers < 4 || sqrt(errSq / inliers) >= medH * 0.45) continue
+                val rmse = if (inliers > 0) sqrt(errSq / inliers) else Double.MAX_VALUE
+                if (inliers < 4 || rmse >= medH * 0.45) continue
+                if (gCount == 5 && rmse >= medH * 0.25) continue
 
                 val yCenter = m * (first.minX + spanX * 0.5) + b
                 horizObs.add(SlopeObs(yCenter, m, spanX * 1.4))
@@ -497,17 +515,19 @@ object TextGridRectifier {
         // Step 6: Fit 2D slope fields and choose rigid rotation vs 2D print-flat homography
         if (horizObs.size < 2) {
             val dr = AutoDeskewer.detectSkewAngle(src)
-            val summary = if (abs(dr.angleDegrees) < 0.15f) {
+            val trusted = dr.confidence >= 1.85f && abs(dr.angleDegrees) <= 8.0f
+            val angle = if (trusted) dr.angleDegrees else 0f
+            val summary = if (!trusted || abs(angle) < 0.15f) {
                 "Sudah lurus"
             } else {
-                "Proyeksi • ${formatDeg(dr.angleDegrees)}"
+                "Proyeksi • ${formatDeg(angle)}"
             }
             return RectificationResult(
-                deskewAngleDeg = dr.angleDegrees,
+                deskewAngleDeg = angle,
                 rectifyQuad = null,
                 textLineCount = textLineCount,
                 verticalGuideCount = 0,
-                confidence = dr.confidence,
+                confidence = if (trusted) dr.confidence else 0.5f,
                 summary = summary,
                 horizontalGuides = horizontalGuides,
                 verticalGuides = verticalGuides
@@ -516,50 +536,103 @@ object TextGridRectifier {
 
         val hMinPos = horizObs.minOf { it.pos }
         val hMaxPos = horizObs.maxOf { it.pos }
-        val hFit = if (horizObs.size >= 4 && (hMaxPos - hMinPos) >= h * 0.35) {
-            fitLinearFieldRobust(horizObs)
+        val canFitHorizKeystone = horizObs.size >= 6 &&
+            hMinPos < h * 0.42 &&
+            hMaxPos > h * 0.58 &&
+            (hMaxPos - hMinPos) >= h * 0.42
+        val constHFit = doubleArrayOf(0.0, weightedMedianSlope(horizObs))
+        val hFit = if (canFitHorizKeystone) {
+            val candFit = fitLinearFieldRobust(horizObs)
+            val candCons = evaluateLinearFieldConsensus(horizObs, candFit, 0.026)
+            if (candCons.inlierCount >= 5 && candCons.inlierWeightFrac >= 0.72 && candCons.weightedMedianResidual <= 0.015) {
+                candFit
+            } else {
+                constHFit
+            }
         } else {
-            doubleArrayOf(0.0, weightedMedianSlope(horizObs))
+            constHFit
         }
+        val hCons = evaluateLinearFieldConsensus(horizObs, hFit, 0.026)
+        val horizTrusted = hCons.inlierCount >= 3 && hCons.inlierWeightFrac >= 0.68 && hCons.weightedMedianResidual <= 0.016
+        if (!horizTrusted) {
+            return RectificationResult(
+                deskewAngleDeg = 0f,
+                rectifyQuad = null,
+                textLineCount = textLineCount,
+                verticalGuideCount = 0,
+                confidence = 0.6f,
+                summary = "Sudah lurus (grafis/ilustrasi)",
+                horizontalGuides = emptyList(),
+                verticalGuides = emptyList()
+            )
+        }
+
         var mTop = hFit[1]
         var mBot = hFit[0] * h + hFit[1]
-        if (abs(mTop - mBot) > 0.24) {
+        if (abs(mTop - mBot) > 0.14) {
             val mid = (mTop + mBot) * 0.5
             val sign = if (mBot >= mTop) 1.0 else -1.0
-            mTop = mid - sign * 0.12
-            mBot = mid + sign * 0.12
+            mTop = mid - sign * 0.07
+            mBot = mid + sign * 0.07
         }
         val mMid = (mTop + mBot) * 0.5
         val rawDeg = (-Math.toDegrees(atan(mMid))).toFloat()
         val pureDeskewDeg = if (abs(rawDeg) < 0.15f) 0f else (rawDeg * 10f).roundToInt() / 10f
 
-        var kL: Double
-        var kR: Double
+        var kL = -mMid
+        var kR = -mMid
+        var trustedVertCount = 0
         if (vertObs.size >= 2) {
             val vMinPos = vertObs.minOf { it.pos }
             val vMaxPos = vertObs.maxOf { it.pos }
-            if ((vMaxPos - vMinPos) >= w * 0.25) {
-                val vFit = fitLinearFieldRobust(vertObs)
-                kL = vFit[1]
-                kR = vFit[0] * w + vFit[1]
-                if (abs(kL - kR) > 0.28) {
-                    val mid = (kL + kR) * 0.5
-                    val sign = if (kR >= kL) 1.0 else -1.0
-                    kL = mid - sign * 0.14
-                    kR = mid + sign * 0.14
+            val canFitVertKeystone = vMinPos < w * 0.45 &&
+                vMaxPos > w * 0.55 &&
+                (vMaxPos - vMinPos) >= w * 0.32
+            if (vertObs.size == 2) {
+                val substantial = vertObs.all { it.weight >= h * 0.24 }
+                val consistent = abs(vertObs[0].slope - vertObs[1].slope) <= 0.18
+                if (substantial && consistent) {
+                    val vFit = if (canFitVertKeystone) fitLinearFieldRobust(vertObs) else doubleArrayOf(0.0, weightedMedianSlope(vertObs))
+                    var candKL = vFit[1]
+                    var candKR = vFit[0] * w + vFit[1]
+                    if (abs(candKL - candKR) > 0.18) {
+                        val mid = (candKL + candKR) * 0.5
+                        val sign = if (candKR >= candKL) 1.0 else -1.0
+                        candKL = mid - sign * 0.09
+                        candKR = mid + sign * 0.09
+                    }
+                    if (abs(0.5 * (candKL + candKR) + mMid) <= 0.16) {
+                        kL = candKL
+                        kR = candKR
+                        trustedVertCount = 2
+                    }
                 }
             } else {
-                val k = weightedMedianSlope(vertObs)
-                kL = k
-                kR = k
+                val candVFit = if (canFitVertKeystone) fitLinearFieldRobust(vertObs) else doubleArrayOf(0.0, weightedMedianSlope(vertObs))
+                val vCons = evaluateLinearFieldConsensus(vertObs, candVFit, 0.030)
+                if (vCons.inlierCount >= 2 && vCons.inlierWeightFrac >= 0.68 && vCons.weightedMedianResidual <= 0.018) {
+                    var candKL = candVFit[1]
+                    var candKR = candVFit[0] * w + candVFit[1]
+                    if (abs(candKL - candKR) > 0.18) {
+                        val mid = (candKL + candKR) * 0.5
+                        val sign = if (candKR >= candKL) 1.0 else -1.0
+                        candKL = mid - sign * 0.09
+                        candKR = mid + sign * 0.09
+                    }
+                    if (abs(0.5 * (candKL + candKR) + mMid) <= 0.16) {
+                        kL = candKL
+                        kR = candKR
+                        trustedVertCount = vCons.inlierCount
+                    }
+                }
             }
         } else if (vertObs.size == 1) {
             val k = vertObs[0].slope
-            kL = k
-            kR = k
-        } else {
-            kL = -mMid
-            kR = -mMid
+            if (vertObs[0].weight >= h * 0.22 && abs(k + mMid) <= 0.16) {
+                kL = k
+                kR = k
+                trustedVertCount = 1
+            }
         }
 
         val horizKeystone = abs(mBot - mTop)
@@ -575,9 +648,9 @@ object TextGridRectifier {
                     deskewAngleDeg = 0f,
                     rectifyQuad = refinedQuad,
                     textLineCount = textLineCount,
-                    verticalGuideCount = vertObs.size,
+                    verticalGuideCount = trustedVertCount,
                     confidence = 2.2f,
-                    summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = vertObs.size),
+                    summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = trustedVertCount),
                     horizontalGuides = horizontalGuides,
                     verticalGuides = verticalGuides
                 )
@@ -588,9 +661,9 @@ object TextGridRectifier {
             deskewAngleDeg = pureDeskewDeg,
             rectifyQuad = null,
             textLineCount = textLineCount,
-            verticalGuideCount = vertObs.size,
+            verticalGuideCount = trustedVertCount,
             confidence = 1.8f,
-            summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = vertObs.size),
+            summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = trustedVertCount),
             horizontalGuides = horizontalGuides,
             verticalGuides = verticalGuides
         )
@@ -632,7 +705,7 @@ object TextGridRectifier {
                 cy + dx * sinA + dy * cosA
             )
         }
-        if (!isValidRectifyQuad(rotatedPx, w, h, marginFrac = 0.48)) {
+        if (!isValidRectifyQuad(rotatedPx, w, h, marginFrac = 0.24)) {
             return candidate
         }
 
@@ -667,7 +740,7 @@ object TextGridRectifier {
         val bl = intersect(-mBot, 1.0, mBot * wd * 0.5 - hd, 1.0, -kL, kL * hd * 0.5) ?: return null
 
         val rawCorners = arrayOf(tl, tr, br, bl)
-        if (!isValidRectifyQuad(rawCorners, wd, hd)) return null
+        if (!isValidRectifyQuad(rawCorners, wd, hd, marginFrac = 0.22)) return null
 
         val rectCorners = arrayOf(
             doubleArrayOf(0.0, 0.0),
@@ -720,8 +793,8 @@ object TextGridRectifier {
             }
             val marginX = 0.015 * wd
             val marginY = 0.015 * hd
-            val capX = 0.12 * wd
-            val capY = 0.12 * hd
+            val capX = 0.10 * wd
+            val capY = 0.10 * hd
             if (uMin < marginX) dstL = (uMin - marginX).coerceAtLeast(-capX)
             if (uMax > maxX - marginX) dstR = (uMax + marginX).coerceAtMost(maxX + capX)
             if (vMin < marginY) dstT = (vMin - marginY).coerceAtLeast(-capY)
@@ -734,7 +807,7 @@ object TextGridRectifier {
         val sBL = projectPoint(hInv, dstL, dstB) ?: return null
 
         val safeCorners = arrayOf(sTL, sTR, sBR, sBL)
-        if (!isValidRectifyQuad(safeCorners, wd, hd, marginFrac = 0.48)) return null
+        if (!isValidRectifyQuad(safeCorners, wd, hd, marginFrac = 0.24)) return null
 
         // Intentionally UNCLAMPED so out-of-frame expansion preserves edge characters
         return CropQuad(
@@ -749,7 +822,7 @@ object TextGridRectifier {
         pts: Array<DoubleArray>,
         w: Double,
         h: Double,
-        marginFrac: Double = 0.35
+        marginFrac: Double = 0.22
     ): Boolean {
         val minX = -marginFrac * w
         val maxX = (1.0 + marginFrac) * w
@@ -779,7 +852,7 @@ object TextGridRectifier {
             if (len1 < 20.0 || len2 < 20.0) return false
             val cosA = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1.0, 1.0)
             val deg = Math.toDegrees(acos(cosA))
-            if (deg < 58.0 || deg > 122.0) return false
+            if (deg < 72.0 || deg > 108.0) return false
         }
 
         var area2 = 0.0
@@ -789,7 +862,7 @@ object TextGridRectifier {
             area2 += a[0] * b[1] - b[0] * a[1]
         }
         val ratio = abs(area2 * 0.5) / (w * h)
-        return ratio in 0.55..1.55
+        return ratio in 0.72..1.35
     }
 
     private fun projectPoint(h: DoubleArray, x: Double, y: Double): DoubleArray? {
@@ -906,6 +979,39 @@ object TextGridRectifier {
             if (acc >= totalW * 0.5) return o.slope
         }
         return sorted.last().slope
+    }
+
+    private fun evaluateLinearFieldConsensus(
+        obs: List<SlopeObs>,
+        fit: DoubleArray,
+        inlierTol: Double
+    ): FieldConsensus {
+        if (obs.isEmpty()) return FieldConsensus(0.0, Double.MAX_VALUE, 0)
+        var totalW = 0.0
+        var inlierW = 0.0
+        var inlierCount = 0
+        val resList = ArrayList<Pair<Double, Double>>(obs.size)
+        for (o in obs) {
+            val res = abs(o.slope - (fit[0] * o.pos + fit[1]))
+            totalW += o.weight
+            resList.add(res to o.weight)
+            if (res <= inlierTol) {
+                inlierW += o.weight
+                inlierCount++
+            }
+        }
+        resList.sortBy { it.first }
+        var acc = 0.0
+        var wMed = resList.last().first
+        for ((res, w) in resList) {
+            acc += w
+            if (acc >= totalW * 0.5) {
+                wMed = res
+                break
+            }
+        }
+        val frac = inlierW / max(1e-9, totalW)
+        return FieldConsensus(frac, wMed, inlierCount)
     }
 
     private fun fitMarginRansac(yxPts: List<Pair<Double, Double>>, h: Int): MarginFit? {

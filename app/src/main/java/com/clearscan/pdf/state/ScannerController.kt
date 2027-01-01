@@ -588,14 +588,14 @@ class ScannerController(private val appContext: Context) {
         if (uris.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
-            _uiState.update { it.copy(busy = BusyState("Mengimpor hasil AI lokal...", 0, uris.size)) }
+            _uiState.update { it.copy(busy = BusyState("Mengimpor hasil scan...", 0, uris.size)) }
             val imported = ArrayList<ScannedPage>(uris.size)
             try {
-                val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan AI"))
+                val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan"))
                 val singleAutoAnimate = uris.size == 1
                 for ((i, uri) in uris.withIndex()) {
                     _uiState.update {
-                        it.copy(busy = BusyState("Menyimpan halaman AI ${i + 1}/${uris.size}...", i + 1, uris.size))
+                        it.copy(busy = BusyState("Menyimpan halaman ${i + 1}/${uris.size}...", i + 1, uris.size))
                     }
                     val page = withContext(Dispatchers.Default) {
                         val destFile = File(pagesDir, "page_${UUID.randomUUID()}.jpg")
@@ -635,7 +635,7 @@ class ScannerController(private val appContext: Context) {
                 _uiState.update {
                     it.copy(
                         busy = null,
-                        toastMessage = "${imported.size} halaman AI lokal siap diedit"
+                        toastMessage = "${imported.size} halaman siap diedit"
                     )
                 }
                 if (imported.size == 1) {
@@ -1419,6 +1419,40 @@ class ScannerController(private val appContext: Context) {
         persistDocuments()
     }
 
+    fun deleteDocuments(docIds: Set<String>) {
+        if (docIds.isEmpty()) return
+        val targets = _uiState.value.documents.filter { it.id in docIds }
+        if (targets.isEmpty()) return
+        targets.forEach { target ->
+            target.pages.forEach { p ->
+                runCatching { File(p.sourceFilePath).delete() }
+                runCatching { File(p.thumbnailPath).delete() }
+            }
+            if (target.pages.any { it.id == cachedPageId }) {
+                clearPreviewCache()
+            }
+        }
+        _uiState.update { st ->
+            val stays = when (val s = st.screen) {
+                is Screen.DocumentDetail -> s.docId !in docIds
+                is Screen.Camera -> s.targetDocId !in docIds
+                is Screen.CropConfirm -> s.docId !in docIds
+                is Screen.Editor -> s.docId !in docIds
+                Screen.Home -> true
+            }
+            st.copy(
+                documents = st.documents.filterNot { it.id in docIds },
+                screen = if (stays) st.screen else Screen.Home,
+                toastMessage = if (targets.size == 1) {
+                    "Dokumen \"${targets.first().title}\" dihapus"
+                } else {
+                    "${targets.size} dokumen dihapus"
+                }
+            )
+        }
+        persistDocuments()
+    }
+
     fun openExportDialog(docId: String) {
         val doc = _uiState.value.findDocument(docId) ?: return
         if (doc.pages.isEmpty()) {
@@ -1429,8 +1463,31 @@ class ScannerController(private val appContext: Context) {
             it.copy(
                 exportDialog = ExportDialogState(
                     visible = true,
-                    targetDocId = docId,
-                    suggestedFileName = doc.title
+                    targetDocIds = listOf(docId),
+                    suggestedFileName = doc.title,
+                    batchMode = BatchExportMode.SEPARATE_PDFS
+                )
+            )
+        }
+    }
+
+    fun openBatchExportDialog(docIds: List<String>) {
+        val docs = docIds.mapNotNull { _uiState.value.findDocument(it) }.filter { it.pages.isNotEmpty() }
+        if (docs.isEmpty()) {
+            showToast("Pilih dokumen yang memiliki minimal 1 halaman.")
+            return
+        }
+        if (docs.size == 1) {
+            openExportDialog(docs.first().id)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                exportDialog = ExportDialogState(
+                    visible = true,
+                    targetDocIds = docs.map { d -> d.id },
+                    suggestedFileName = "Batch_${docs.size}_Dokumen",
+                    batchMode = BatchExportMode.SEPARATE_PDFS
                 )
             )
         }
@@ -1441,54 +1498,120 @@ class ScannerController(private val appContext: Context) {
         _uiState.update { it.copy(exportDialog = ExportDialogState(visible = false)) }
     }
 
-    fun exportPdf(options: PdfExportOptions) {
-        val docId = _uiState.value.exportDialog.targetDocId ?: return
-        val doc = _uiState.value.findDocument(docId) ?: return
-        val pages = doc.pages
-        if (pages.isEmpty()) return
+    fun exportPdf(options: PdfExportOptions, batchMode: BatchExportMode = BatchExportMode.SEPARATE_PDFS) {
+        val targetDocIds = _uiState.value.exportDialog.targetDocIds
+        val targetDocs = targetDocIds.mapNotNull { _uiState.value.findDocument(it) }.filter { it.pages.isNotEmpty() }
+        if (targetDocs.isEmpty()) return
+        val totalPages = targetDocs.sumOf { it.pages.size }
+        if (totalPages == 0) return
         val engine = _uiState.value.engineMode
+        val isBatchSeparate = targetDocs.size > 1 && batchMode == BatchExportMode.SEPARATE_PDFS
+
         scope.launch {
             _uiState.update {
                 it.copy(
                     exportDialog = it.exportDialog.copy(
+                        batchMode = batchMode,
                         exporting = true,
                         progressCurrent = 0,
-                        progressTotal = pages.size,
+                        progressTotal = totalPages,
+                        progressLabel = if (targetDocs.size > 1) {
+                            if (isBatchSeparate) "Menyiapkan ${targetDocs.size} PDF..." else "Menggabungkan ${targetDocs.size} dokumen..."
+                        } else "",
                         error = null,
-                        result = null
+                        results = emptyList()
                     )
                 )
             }
             try {
-                val info = withContext(Dispatchers.Default) {
-                    PdfIoManager.exportPdf(appContext, pages, options, engineMode = engine) { cur, total ->
+                if (isBatchSeparate) {
+                    val exportedList = ArrayList<ExportedPdfInfo>(targetDocs.size)
+                    val exportedMap = HashMap<String, String>(targetDocs.size)
+                    var donePages = 0
+                    for ((idx, doc) in targetDocs.withIndex()) {
+                        val docLabel = "Dokumen ${idx + 1}/${targetDocs.size}: ${doc.title}"
                         _uiState.update { st ->
-                            st.copy(
-                                exportDialog = st.exportDialog.copy(
-                                    progressCurrent = cur,
-                                    progressTotal = total
-                                )
+                            st.copy(exportDialog = st.exportDialog.copy(progressLabel = docLabel))
+                        }
+                        val info = withContext(Dispatchers.Default) {
+                            PdfIoManager.exportPdf(
+                                context = appContext,
+                                pages = doc.pages,
+                                options = options.copy(fileName = doc.title),
+                                engineMode = engine
+                            ) { cur, _ ->
+                                _uiState.update { st ->
+                                    st.copy(
+                                        exportDialog = st.exportDialog.copy(
+                                            progressCurrent = donePages + cur,
+                                            progressTotal = totalPages,
+                                            progressLabel = docLabel
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        donePages += doc.pages.size
+                        exportedList.add(info)
+                        exportedMap[doc.id] = info.displayName
+                    }
+                    val list = withContext(Dispatchers.IO) { PdfIoManager.listExportedPdfs(appContext) }
+                    val now = System.currentTimeMillis()
+                    _uiState.update { st ->
+                        st.copy(
+                            documents = st.documents.map { d ->
+                                val pdfName = exportedMap[d.id]
+                                if (pdfName != null) d.copy(lastExportedPdfName = pdfName, updatedAtMillis = now) else d
+                            }.sortedByDescending { it.updatedAtMillis },
+                            exportedPdfs = list,
+                            exportDialog = st.exportDialog.copy(
+                                exporting = false,
+                                progressLabel = "",
+                                results = exportedList
                             )
+                        )
+                    }
+                    persistDocuments()
+                } else {
+                    val mergedPages = targetDocs.flatMap { it.pages }
+                    val info = withContext(Dispatchers.Default) {
+                        PdfIoManager.exportPdf(appContext, mergedPages, options, engineMode = engine) { cur, total ->
+                            _uiState.update { st ->
+                                st.copy(
+                                    exportDialog = st.exportDialog.copy(
+                                        progressCurrent = cur,
+                                        progressTotal = total
+                                    )
+                                )
+                            }
                         }
                     }
+                    val list = withContext(Dispatchers.IO) { PdfIoManager.listExportedPdfs(appContext) }
+                    val now = System.currentTimeMillis()
+                    val singleDocId = targetDocs.singleOrNull()?.id
+                    _uiState.update { st ->
+                        st.copy(
+                            documents = if (singleDocId != null) {
+                                st.documents.map { d ->
+                                    if (d.id == singleDocId) d.copy(lastExportedPdfName = info.displayName, updatedAtMillis = now) else d
+                                }.sortedByDescending { it.updatedAtMillis }
+                            } else st.documents,
+                            exportedPdfs = list,
+                            exportDialog = st.exportDialog.copy(
+                                exporting = false,
+                                progressLabel = "",
+                                results = listOf(info)
+                            )
+                        )
+                    }
+                    if (singleDocId != null) persistDocuments()
                 }
-                val list = withContext(Dispatchers.IO) { PdfIoManager.listExportedPdfs(appContext) }
-                val now = System.currentTimeMillis()
-                _uiState.update { st ->
-                    st.copy(
-                        documents = st.documents.map { d ->
-                            if (d.id == docId) d.copy(lastExportedPdfName = info.displayName, updatedAtMillis = now) else d
-                        }.sortedByDescending { it.updatedAtMillis },
-                        exportedPdfs = list,
-                        exportDialog = st.exportDialog.copy(exporting = false, result = info)
-                    )
-                }
-                persistDocuments()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         exportDialog = it.exportDialog.copy(
                             exporting = false,
+                            progressLabel = "",
                             error = e.message ?: "Terjadi kesalahan saat membuat PDF."
                         )
                     )
@@ -1521,6 +1644,17 @@ class ScannerController(private val appContext: Context) {
             withContext(Dispatchers.IO) { info.file.delete() }
             refreshExportedPdfs()
             showToast("PDF dihapus dari riwayat")
+        }
+    }
+
+    fun deleteExportedPdfs(pdfs: List<ExportedPdfInfo>) {
+        if (pdfs.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                pdfs.forEach { runCatching { it.file.delete() } }
+            }
+            refreshExportedPdfs()
+            showToast(if (pdfs.size == 1) "PDF dihapus dari riwayat" else "${pdfs.size} file PDF dihapus")
         }
     }
 

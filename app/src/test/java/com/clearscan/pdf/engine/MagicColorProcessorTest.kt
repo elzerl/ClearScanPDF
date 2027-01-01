@@ -460,4 +460,26 @@ class MagicColorProcessorTest {
         val ready = OpenCvEngine.ensureInitialized()
         assertTrue("Expected Boolean result without exception", ready || !ready)
     }
+
+    @Test
+    fun pdfSizeEstimatorOrdersQualitiesMonotonically() {
+        val ultra = com.clearscan.pdf.io.PdfSizeEstimator.estimatePageExportBytes(
+            sourceWidth = 2400, sourceHeight = 3200, thumbBytes = 28_000L, rawBytes = 1_800_000L,
+            quality = com.clearscan.pdf.io.PdfQuality.ULTRA_HD, preset = FilterPreset.CAMSCAN_PRO
+        )
+        val high = com.clearscan.pdf.io.PdfSizeEstimator.estimatePageExportBytes(
+            sourceWidth = 2400, sourceHeight = 3200, thumbBytes = 28_000L, rawBytes = 1_800_000L,
+            quality = com.clearscan.pdf.io.PdfQuality.HIGH, preset = FilterPreset.CAMSCAN_PRO
+        )
+        val med = com.clearscan.pdf.io.PdfSizeEstimator.estimatePageExportBytes(
+            sourceWidth = 2400, sourceHeight = 3200, thumbBytes = 28_000L, rawBytes = 1_800_000L,
+            quality = com.clearscan.pdf.io.PdfQuality.MEDIUM, preset = FilterPreset.CAMSCAN_PRO
+        )
+        val compact = com.clearscan.pdf.io.PdfSizeEstimator.estimatePageExportBytes(
+            sourceWidth = 2400, sourceHeight = 3200, thumbBytes = 28_000L, rawBytes = 1_800_000L,
+            quality = com.clearscan.pdf.io.PdfQuality.COMPACT, preset = FilterPreset.CAMSCAN_PRO
+        )
+        assertTrue("Expected ULTRA_HD ($ultra) > HIGH ($high) > MEDIUM ($med) > COMPACT ($compact) > 0",
+            ultra > high && high > med && med > compact && compact > 0L)
+    }
 }

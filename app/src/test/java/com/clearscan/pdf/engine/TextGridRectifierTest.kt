@@ -224,4 +224,68 @@ class TextGridRectifierTest {
         assertTrue(res.horizontalGuides.isEmpty())
         assertTrue(res.verticalGuides.isEmpty())
     }
+
+    @Test
+    fun doesNotHallucinate2DWarpOnIllustratedDrawingWithDiagonalLines() {
+        val w = 600
+        val h = 800
+        val pixels = IntArray(w * h) { rgb(255, 255, 255) }
+        val ink = rgb(35, 35, 35)
+
+        fun drawLine(x0: Int, y0: Int, x1: Int, y1: Int, thick: Int = 2) {
+            val steps = kotlin.math.max(abs(x1 - x0), abs(y1 - y0)).coerceAtLeast(1)
+            for (s in 0..steps) {
+                val x = (x0 + (x1 - x0) * s / steps.toFloat()).roundToInt()
+                val y = (y0 + (y1 - y0) * s / steps.toFloat()).roundToInt()
+                for (dy in 0 until thick) {
+                    for (dx in 0 until thick) {
+                        val px = x + dx
+                        val py = y + dy
+                        if (px in 0 until w && py in 0 until h) pixels[py * w + px] = ink
+                    }
+                }
+            }
+        }
+
+        // Upright rectangular frame borders (straight page)
+        drawLine(24, 24, 576, 24, 2)
+        drawLine(24, 776, 576, 776, 2)
+        drawLine(24, 24, 24, 776, 2)
+        drawLine(576, 24, 576, 776, 2)
+
+        // Slanted 3/4-perspective dressing table lines clustered in lower half (slope ~ +0.16)
+        drawLine(260, 470, 540, 515, 2)
+        drawLine(280, 510, 535, 551, 2)
+        drawLine(310, 545, 520, 579, 2)
+        drawLine(250, 580, 510, 622, 2)
+        drawLine(295, 620, 505, 654, 2)
+        drawLine(270, 650, 495, 686, 2)
+
+        // Chaotic diagonal curtain/chair illustration strokes
+        drawLine(75, 220, 125, 420, 2)
+        drawLine(145, 360, 95, 540, 2)
+        drawLine(490, 220, 440, 410, 2)
+        drawLine(530, 540, 470, 720, 2)
+        drawLine(90, 560, 155, 730, 2)
+
+        // Scattered star/heart-like dots around the lower half
+        val dots = arrayOf(
+            80 to 600, 110 to 604, 145 to 602, 190 to 607, 235 to 605, 285 to 612, 340 to 610,
+            95 to 665, 130 to 670, 170 to 668, 220 to 674, 265 to 678, 320 to 680,
+            180 to 460, 215 to 466, 250 to 469, 300 to 475, 355 to 480
+        )
+        for ((dx, dy) in dots) {
+            for (yy in dy until (dy + 9).coerceAtMost(h)) {
+                for (xx in dx until (dx + 8).coerceAtMost(w)) {
+                    if (yy == dy || yy == dy + 8 || xx == dx || xx == dx + 7) {
+                        pixels[yy * w + xx] = ink
+                    }
+                }
+            }
+        }
+
+        val res = TextGridRectifier.analyze(ImageBuffer(w, h, pixels))
+        assertNull("Illustrated page should NOT trigger hallucinated 2D warp: ${res.summary}", res.rectifyQuad)
+        assertTrue("Illustrated page should stay nearly upright (<= 1.0°), got ${res.deskewAngleDeg}", abs(res.deskewAngleDeg) <= 1.0f)
+    }
 }

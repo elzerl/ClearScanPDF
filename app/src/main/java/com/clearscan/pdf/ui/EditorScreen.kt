@@ -10,8 +10,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +100,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -121,6 +128,7 @@ import com.clearscan.pdf.ui.theme.TealDark
 import com.clearscan.pdf.ui.theme.TealOnContainer
 import com.clearscan.pdf.ui.theme.TealPrimary
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -329,6 +337,18 @@ fun EditorScreen(
                     ZoomablePreview(
                         bitmap = activeBitmap,
                         pageKey = page.id,
+                        canPrevPage = pageIndex > 0,
+                        canNextPage = pageIndex < pageCount - 1,
+                        controlsExpanded = controlsExpanded,
+                        onPrevPage = onPrevPage,
+                        onNextPage = onNextPage,
+                        onExpandControls = { controlsExpanded = true },
+                        onCollapseControls = {
+                            if (preview.activeTab == EditorTab.CROP || preview.activeTab == EditorTab.CLEAN) {
+                                onSelectTab(EditorTab.MAGIC_COLOR)
+                            }
+                            controlsExpanded = false
+                        },
                         onTapToggleControls = { controlsExpanded = !controlsExpanded },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -370,7 +390,11 @@ fun EditorScreen(
                                 .padding(bottom = 8.dp)
                         ) {
                             Text(
-                                text = "Ketuk gambar atau \"Ubah\" untuk mengatur",
+                                text = if (pageCount > 1) {
+                                    "Geser kiri/kanan: ganti hal • Geser atas: pengaturan"
+                                } else {
+                                    "Geser ke atas atau ketuk untuk pengaturan"
+                                },
                                 color = Color.White.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -418,69 +442,99 @@ fun EditorScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (!showExpandedPanel) {
-                        // Compact minimized bar for clean reading (Ubah + 4 icon-above-label chips)
-                        Row(
+                        // Compact minimized bar with grab handle + swipe-up gesture to open settings
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .pointerInput(Unit) {
+                                    var totalDy = 0f
+                                    detectVerticalDragGestures(
+                                        onDragStart = { totalDy = 0f },
+                                        onDragEnd = {
+                                            if (totalDy < -28.dp.toPx()) {
+                                                controlsExpanded = true
+                                            }
+                                            totalDy = 0f
+                                        },
+                                        onDragCancel = { totalDy = 0f },
+                                        onVerticalDrag = { _, dragAmount ->
+                                            totalDy += dragAmount
+                                        }
+                                    )
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Button(
-                                onClick = { controlsExpanded = true },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = TealPrimary,
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier.height(44.dp)
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .width(32.dp)
+                                    .height(3.5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(SlateBorder)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, top = 5.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Ubah", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
-                            }
+                                Button(
+                                    onClick = { controlsExpanded = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TealPrimary,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Ubah", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                                }
 
-                            MinimizedTabChip(
-                                icon = Icons.Rounded.AutoFixHigh,
-                                label = "Filter",
-                                selected = preview.activeTab == EditorTab.MAGIC_COLOR,
-                                onClick = {
-                                    onSelectTab(EditorTab.MAGIC_COLOR)
-                                    controlsExpanded = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            MinimizedTabChip(
-                                icon = Icons.Rounded.Straighten,
-                                label = "Rata",
-                                selected = preview.activeTab == EditorTab.DESKEW,
-                                onClick = {
-                                    onSelectTab(EditorTab.DESKEW)
-                                    controlsExpanded = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            MinimizedTabChip(
-                                icon = Icons.Rounded.CleaningServices,
-                                label = "Bersih",
-                                selected = preview.activeTab == EditorTab.CLEAN || page.cleanParams.isActive,
-                                onClick = {
-                                    onSelectTab(EditorTab.CLEAN)
-                                    controlsExpanded = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            MinimizedTabChip(
-                                icon = Icons.Rounded.Crop,
-                                label = "Potong",
-                                selected = false,
-                                onClick = {
-                                    onSelectTab(EditorTab.CROP)
-                                    controlsExpanded = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                                MinimizedTabChip(
+                                    icon = Icons.Rounded.AutoFixHigh,
+                                    label = "Filter",
+                                    selected = preview.activeTab == EditorTab.MAGIC_COLOR,
+                                    onClick = {
+                                        onSelectTab(EditorTab.MAGIC_COLOR)
+                                        controlsExpanded = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MinimizedTabChip(
+                                    icon = Icons.Rounded.Straighten,
+                                    label = "Rata",
+                                    selected = preview.activeTab == EditorTab.DESKEW,
+                                    onClick = {
+                                        onSelectTab(EditorTab.DESKEW)
+                                        controlsExpanded = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MinimizedTabChip(
+                                    icon = Icons.Rounded.CleaningServices,
+                                    label = "Bersih",
+                                    selected = preview.activeTab == EditorTab.CLEAN || page.cleanParams.isActive,
+                                    onClick = {
+                                        onSelectTab(EditorTab.CLEAN)
+                                        controlsExpanded = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MinimizedTabChip(
+                                    icon = Icons.Rounded.Crop,
+                                    label = "Potong",
+                                    selected = false,
+                                    onClick = {
+                                        onSelectTab(EditorTab.CROP)
+                                        controlsExpanded = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     } else {
                         AnimatedVisibility(
@@ -489,10 +543,29 @@ fun EditorScreen(
                             exit = shrinkVertically() + fadeOut()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                // Collapse header bar
+                                // Collapse header bar (supports tap and swipe-down to minimize)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .pointerInput(preview.activeTab) {
+                                            var totalDy = 0f
+                                            detectVerticalDragGestures(
+                                                onDragStart = { totalDy = 0f },
+                                                onDragEnd = {
+                                                    if (totalDy > 28.dp.toPx()) {
+                                                        if (preview.activeTab == EditorTab.CROP || preview.activeTab == EditorTab.CLEAN) {
+                                                            onSelectTab(EditorTab.MAGIC_COLOR)
+                                                        }
+                                                        controlsExpanded = false
+                                                    }
+                                                    totalDy = 0f
+                                                },
+                                                onDragCancel = { totalDy = 0f },
+                                                onVerticalDrag = { _, dragAmount ->
+                                                    totalDy += dragAmount
+                                                }
+                                            )
+                                        }
                                         .clickable {
                                             if (preview.activeTab == EditorTab.CROP || preview.activeTab == EditorTab.CLEAN) {
                                                 onSelectTab(EditorTab.MAGIC_COLOR)
@@ -662,32 +735,114 @@ private fun MinimizedTabChip(
 private fun ZoomablePreview(
     bitmap: Bitmap?,
     pageKey: String,
+    canPrevPage: Boolean,
+    canNextPage: Boolean,
+    controlsExpanded: Boolean,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onExpandControls: () -> Unit,
+    onCollapseControls: () -> Unit,
     onTapToggleControls: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var scale by remember(pageKey) { mutableFloatStateOf(1f) }
     var offset by remember(pageKey) { mutableStateOf(Offset.Zero) }
+    var swipeOffsetX by remember(pageKey) { mutableFloatStateOf(0f) }
+
+    val curCanPrev by rememberUpdatedState(canPrevPage)
+    val curCanNext by rememberUpdatedState(canNextPage)
+    val curExpanded by rememberUpdatedState(controlsExpanded)
+    val curOnPrev by rememberUpdatedState(onPrevPage)
+    val curOnNext by rememberUpdatedState(onNextPage)
+    val curOnExpand by rememberUpdatedState(onExpandControls)
+    val curOnCollapse by rememberUpdatedState(onCollapseControls)
+    val curOnTapToggle by rememberUpdatedState(onTapToggleControls)
 
     Box(
         modifier = modifier
             .pointerInput(pageKey) {
                 detectTapGestures(
-                    onTap = { onTapToggleControls() },
+                    onTap = { curOnTapToggle() },
                     onDoubleTap = {
                         scale = 1f
                         offset = Offset.Zero
+                        swipeOffsetX = 0f
                     }
                 )
             }
             .pointerInput(pageKey) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                    scale = nextScale
-                    offset = if (nextScale > 1.02f) {
-                        offset + pan
-                    } else {
-                        Offset.Zero
+                val touchSlop = viewConfiguration.touchSlop
+                val horizThresh = 72.dp.toPx()
+                val vertThresh = 54.dp.toPx()
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var totalDragX = 0f
+                    var totalDragY = 0f
+                    var hadMultiTouch = false
+                    var gestureLocked: String? = null
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2) hadMultiTouch = true
+
+                        if (pressedCount >= 2 || scale > 1.04f) {
+                            gestureLocked = "ZOOM_PAN"
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            offset = if (nextScale > 1.02f) offset + pan else Offset.Zero
+                            swipeOffsetX = 0f
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (!hadMultiTouch && pressedCount == 1) {
+                            val change = event.changes.first()
+                            val delta = change.positionChange()
+                            if (delta != Offset.Zero) {
+                                totalDragX += delta.x
+                                totalDragY += delta.y
+                                if (gestureLocked == null && hypot(totalDragX, totalDragY) > touchSlop) {
+                                    gestureLocked = if (abs(totalDragX) >= abs(totalDragY) * 1.15f) {
+                                        "SWIPE_H"
+                                    } else {
+                                        "SWIPE_V"
+                                    }
+                                }
+                                if (gestureLocked != null) {
+                                    change.consume()
+                                    if (gestureLocked == "SWIPE_H") {
+                                        val movingToNext = totalDragX < 0f
+                                        val allowed = if (movingToNext) curCanNext else curCanPrev
+                                        swipeOffsetX = if (allowed) {
+                                            (totalDragX * 0.45f).coerceIn(-140f, 140f)
+                                        } else {
+                                            (totalDragX * 0.14f).coerceIn(-36f, 36f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (!hadMultiTouch && scale <= 1.04f) {
+                        when (gestureLocked) {
+                            "SWIPE_H" -> {
+                                if (totalDragX <= -horizThresh && curCanNext) {
+                                    curOnNext()
+                                } else if (totalDragX >= horizThresh && curCanPrev) {
+                                    curOnPrev()
+                                }
+                            }
+                            "SWIPE_V" -> {
+                                if (totalDragY <= -vertThresh && !curExpanded) {
+                                    curOnExpand()
+                                } else if (totalDragY >= vertThresh && curExpanded) {
+                                    curOnCollapse()
+                                }
+                            }
+                        }
                     }
+                    swipeOffsetX = 0f
                 }
             }
             .padding(10.dp),
@@ -703,7 +858,7 @@ private fun ZoomablePreview(
                     .graphicsLayer(
                         scaleX = scale,
                         scaleY = scale,
-                        translationX = offset.x,
+                        translationX = offset.x + swipeOffsetX,
                         translationY = offset.y
                     )
             )

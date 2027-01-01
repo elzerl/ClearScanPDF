@@ -110,6 +110,14 @@ fun DocumentDetailScreen(
     onExportPdf: () -> Unit
 ) {
     var showRenameDialog by remember { mutableStateOf(false) }
+    var docSizeBytes by remember(document.id, document.pages.size, document.updatedAtMillis) {
+        mutableStateOf(0L)
+    }
+    LaunchedEffect(document.id, document.pages.size, document.updatedAtMillis) {
+        docSizeBytes = withContext(Dispatchers.IO) {
+            com.clearscan.pdf.io.PdfSizeEstimator.computeDocumentStorageBytes(document.pages)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -150,7 +158,11 @@ fun DocumentDetailScreen(
                                 )
                             }
                             Text(
-                                text = "${document.pages.size} lembar",
+                                text = if (document.pages.isNotEmpty() && docSizeBytes > 0L) {
+                                    "${document.pages.size} lembar • ${formatFileSize(docSizeBytes)}"
+                                } else {
+                                    "${document.pages.size} lembar"
+                                },
                                 style = MaterialTheme.typography.bodySmall.copy(color = Color.White.copy(alpha = 0.85f))
                             )
                         }
@@ -206,7 +218,7 @@ fun DocumentDetailScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        QuickAddChip(Icons.Rounded.AutoAwesome, "+ Scan AI Lokal", onLaunchMlKit, primary = true)
+                        QuickAddChip(Icons.Rounded.AutoAwesome, "+ Scan", onLaunchMlKit, primary = true)
                         QuickAddChip(Icons.Rounded.CameraAlt, "+ Kamera HD", onOpenCamera)
                         QuickAddChip(Icons.Rounded.PhotoLibrary, "+ Galeri", onImportGallery)
                         QuickAddChip(Icons.Rounded.PictureAsPdf, "+ PDF", onImportPdf)
@@ -268,7 +280,7 @@ fun DocumentDetailScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Tambahkan lembar ke \"${document.title}\" lewat Scan AI Lokal, Kamera HD, Galeri, atau file PDF.",
+                                    text = "Tambahkan lembar ke \"${document.title}\" lewat Scan, Kamera HD, Galeri, atau file PDF.",
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )
@@ -279,7 +291,7 @@ fun DocumentDetailScreen(
                                 ) {
                                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Scan AI Lembar Pertama")
+                                    Text("Scan")
                                 }
                             }
                         }

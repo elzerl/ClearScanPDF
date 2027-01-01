@@ -132,12 +132,16 @@ class MainActivity : ComponentActivity() {
                             onScanIntoDocument = { docId -> launchMlKitScanner(targetDocId = docId) },
                             onRenameDocument = { id, title -> controller.renameDocument(id, title) },
                             onDeleteDocument = { controller.deleteDocument(it) },
+                            onDeleteDocuments = { controller.deleteDocuments(it) },
                             onExportDocument = { controller.openExportDialog(it) },
+                            onBatchExportDocuments = { controller.openBatchExportDialog(it) },
                             onOpenExportedPdf = { PdfIoManager.openPdf(this@MainActivity, it.file) },
                             onShareExportedPdf = { PdfIoManager.sharePdf(this@MainActivity, it.file) },
+                            onShareExportedPdfs = { PdfIoManager.sharePdfs(this@MainActivity, it.map { p -> p.file }) },
                             onReimportExportedPdf = { controller.reimportExportedPdf(it.file) },
                             onRenameExportedPdf = { info, name -> controller.renameExportedPdf(info, name) },
-                            onDeleteExportedPdf = { controller.deleteExportedPdf(it) }
+                            onDeleteExportedPdf = { controller.deleteExportedPdf(it) },
+                            onDeleteExportedPdfs = { controller.deleteExportedPdfs(it) }
                         )
                     }
 
@@ -255,14 +259,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val exportDocCount = state.findDocument(state.exportDialog.targetDocId)?.pages?.size ?: 0
+                val targetDocs = state.exportDialog.targetDocIds.mapNotNull { state.findDocument(it) }
+                val targetPages = targetDocs.flatMap { it.pages }
                 ExportPdfDialog(
                     state = state.exportDialog,
-                    pageCount = exportDocCount,
+                    targetPages = targetPages,
+                    docCount = targetDocs.size,
                     onDismiss = { controller.dismissExportDialog() },
-                    onExport = { controller.exportPdf(it) },
+                    onExport = { opts, mode -> controller.exportPdf(opts, mode) },
                     onOpenResult = { PdfIoManager.openPdf(this@MainActivity, it.file) },
-                    onShareResult = { PdfIoManager.sharePdf(this@MainActivity, it.file) }
+                    onShareResult = { PdfIoManager.sharePdf(this@MainActivity, it.file) },
+                    onShareResults = { PdfIoManager.sharePdfs(this@MainActivity, it.map { f -> f.file }) }
                 )
             }
         }

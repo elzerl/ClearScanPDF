@@ -474,7 +474,7 @@ fun CameraScreen(
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = "AI ML Kit",
+                                    text = "Scan",
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
                                 )
