@@ -106,8 +106,7 @@ fun DocumentDetailScreen(
     onMagicColorAll: () -> Unit,
     onOpenPage: (String) -> Unit,
     onMovePage: (Int, Int) -> Unit,
-    onDeletePage: (String) -> Unit,
-    onExportPdf: () -> Unit
+    onDeletePage: (String) -> Unit
 ) {
     var showRenameDialog by remember { mutableStateOf(false) }
     var docSizeBytes by remember(document.id, document.pages.size, document.updatedAtMillis) {
@@ -187,20 +186,18 @@ fun DocumentDetailScreen(
                 )
             },
             floatingActionButton = {
-                if (document.pages.isNotEmpty()) {
-                    ExtendedFloatingActionButton(
-                        onClick = onExportPdf,
-                        containerColor = TealPrimary,
-                        contentColor = Color.White,
-                        icon = { Icon(Icons.Rounded.PictureAsPdf, contentDescription = null) },
-                        text = {
-                            Text(
-                                text = "Ekspor PDF (${document.pages.size} Hal)",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    )
-                }
+                ExtendedFloatingActionButton(
+                    onClick = onOpenCamera,
+                    containerColor = TealPrimary,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                    text = {
+                        Text(
+                            text = "Tambah Halaman",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                )
             }
         ) { innerPadding ->
             LazyColumn(
@@ -504,19 +501,37 @@ private fun DocumentPageCard(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.92f),
+                Row(
                     modifier = Modifier
                         .padding(8.dp)
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomStart),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = page.enhanceParams.preset.label,
-                        color = TealDark,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.White.copy(alpha = 0.92f)
+                    ) {
+                        Text(
+                            text = page.enhanceParams.preset.label,
+                            color = TealDark,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (page.ocrWordCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = TealPrimary.copy(alpha = 0.90f)
+                        ) {
+                            Text(
+                                text = "Teks",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
 

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,10 +48,12 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Palette
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,6 +107,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,13 +171,18 @@ fun EditorScreen(
     onSnapMagnetCrop: () -> Unit,
     onAutoDetectCrop: () -> Unit,
     onSetFullCrop: () -> Unit,
-    onApplyCrop: () -> Unit
+    onApplyCrop: () -> Unit,
+    onExtractText: (forceRefresh: Boolean, onDone: (String) -> Unit) -> Unit
 ) {
+    val clipboardManager = LocalClipboardManager.current
     // Start minimized so the user gets an unobstructed PDF reading view immediately
     var controlsExpanded by remember(page.id) { mutableStateOf(false) }
     var magneticSnap by remember { mutableStateOf(true) }
     var eraseBrushMode by remember(page.id) { mutableStateOf(true) }
     var eraseBrushRadius by remember(page.id) { mutableFloatStateOf(0.032f) }
+    var showOcrDialog by remember(page.id) { mutableStateOf(false) }
+    var ocrLoading by remember(page.id) { mutableStateOf(false) }
+    var ocrTextDraft by remember(page.id, page.extractedText) { mutableStateOf(page.extractedText) }
     val showExpandedPanel = controlsExpanded ||
         preview.activeTab == EditorTab.CROP ||
         preview.activeTab == EditorTab.CLEAN
@@ -223,6 +234,44 @@ fun EditorScreen(
                 },
                 actions = {
                     if (preview.activeTab != EditorTab.CROP) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                            modifier = Modifier
+                                .padding(end = 5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    showOcrDialog = true
+                                    if (page.extractedText.isBlank()) {
+                                        ocrLoading = true
+                                        onExtractText(false) { res ->
+                                            ocrTextDraft = res
+                                            ocrLoading = false
+                                        }
+                                    } else {
+                                        ocrTextDraft = page.extractedText
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Description,
+                                    contentDescription = "Lihat Teks OCR",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Teks",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = if (preview.compareOriginal) Color.White else Color.White.copy(alpha = 0.18f),
@@ -695,6 +744,123 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    if (showOcrDialog) {
+        val displayText = ocrTextDraft.ifBlank { page.extractedText }
+        val wordCount = if (displayText.isBlank()) 0 else displayText.trim().split(Regex("\\s+")).size
+        val lineCount = if (displayText.isBlank()) 0 else displayText.lines().count { it.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { showOcrDialog = false },
+            containerColor = SurfaceWhite,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Teks Terdeteksi (AI)",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    if (!ocrLoading && wordCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = TealContainer
+                        ) {
+                            Text(
+                                text = "$lineCount baris • $wordCount kata",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = TealOnContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            text = {
+                if (ocrLoading) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = TealPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Membaca teks dengan AI Neural...",
+                            style = MaterialTheme.typography.bodyMedium.copy(color = SlateInk)
+                        )
+                    }
+                } else if (displayText.isBlank()) {
+                    Text(
+                        text = "Tidak ada teks terbaca pada halaman ini (misalnya gambar ilustrasi murni atau foto polos).",
+                        style = MaterialTheme.typography.bodySmall.copy(color = SlateSubtle)
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfaceMuted,
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = displayText,
+                                style = MaterialTheme.typography.bodySmall.copy(color = SlateInk),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !ocrLoading && displayText.isNotBlank(),
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(displayText))
+                        showOcrDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Salin Semua")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = !ocrLoading,
+                        onClick = {
+                            ocrLoading = true
+                            onExtractText(true) { res ->
+                                ocrTextDraft = res
+                                ocrLoading = false
+                            }
+                        }
+                    ) {
+                        Text("Deteksi Ulang", color = TealDark)
+                    }
+                    TextButton(onClick = { showOcrDialog = false }) {
+                        Text("Tutup", color = SlateSubtle)
+                    }
+                }
+            }
+        )
     }
 }
 

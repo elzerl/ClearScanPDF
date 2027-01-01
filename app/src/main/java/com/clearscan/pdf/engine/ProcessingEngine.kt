@@ -271,16 +271,24 @@ object ProcessingEngine {
         return AutoDeskewer.detectSkewAngle(buf)
     }
 
-    fun analyzeRectification(croppedBitmap: Bitmap): RectificationResult {
+    fun detectTextAi(bitmap: Bitmap): TextDetectionResult? = MlKitTextDetector.detect(bitmap)
+
+    fun analyzeRectification(
+        croppedBitmap: Bitmap,
+        externalText: TextDetectionResult? = null
+    ): RectificationResult {
         val buf = croppedBitmap.toImageBuffer()
-        return TextGridRectifier.analyze(buf)
+        return TextGridRectifier.analyze(buf, externalText)
     }
 
     /**
      * Classifies page content to automatically choose the best preset:
      * CAMSCAN_PRO (colorful/illustrated), MAGIC_COLOR (yellowed paper), or AI_CLARITY (white text).
      */
-    fun chooseRecommendedPreset(bitmap: Bitmap): FilterPreset {
+    fun chooseRecommendedPreset(
+        bitmap: Bitmap,
+        textInfo: TextDetectionResult? = null
+    ): FilterPreset {
         val scale = if (max(bitmap.width, bitmap.height) > 200) {
             200f / max(bitmap.width, bitmap.height).toFloat()
         } else 1f
@@ -288,7 +296,7 @@ object ProcessingEngine {
         val sh = max(1, (bitmap.height * scale).roundToInt())
         val small = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, sw, sh, true) else bitmap
         return try {
-            MagicColorProcessor.chooseRecommendedPreset(small.toImageBuffer())
+            MagicColorProcessor.chooseRecommendedPreset(small.toImageBuffer(), textInfo)
         } finally {
             if (small !== bitmap) small.recycle()
         }

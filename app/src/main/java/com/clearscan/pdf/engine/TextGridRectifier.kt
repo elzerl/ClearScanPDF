@@ -41,18 +41,22 @@ data class RectificationResult(
     val confidence: Float,
     val summary: String,
     val horizontalGuides: List<DeskewGuideLine> = emptyList(),
-    val verticalGuides: List<DeskewGuideLine> = emptyList()
+    val verticalGuides: List<DeskewGuideLine> = emptyList(),
+    val textBoxes: List<DetectedTextBox> = emptyList(),
+    val detectedWordCount: Int = 0,
+    val ocrEngineTag: String = "Struktural"
 )
 
 /**
  * Print-ready 2D document rectifier ("Rata Cetak Otomatis").
  *
  * Combines:
- * 1. Shadow/yellow-invariant ink extraction (local background subtraction).
- * 2. Long vertical/horizontal table border detection (run-length + thinness filter).
- * 3. Character-level start-to-end text-line baseline tracking with Huber IRLS (ignores descenders).
- * 4. First-letter & last-letter margin RANSAC for plain-text paragraphs without table borders.
- * 5. 2D slope-field fitting (keystone + shear) producing either a precise rigid rotation
+ * 1. Optional on-device Neural OCR line/word boxes (ML Kit) for high-precision baselines & margins.
+ * 2. Shadow/yellow-invariant ink extraction (local background subtraction).
+ * 3. Long vertical/horizontal table border detection (run-length + thinness filter).
+ * 4. Character-level start-to-end text-line baseline tracking with Huber IRLS (structural fallback).
+ * 5. First-letter & last-letter margin RANSAC for plain-text paragraphs without table borders.
+ * 6. 2D slope-field fitting (keystone + shear) producing either a precise rigid rotation
  *    or an unclamped zero-clipping homography quad with optional Pass-2 residual refinement.
  */
 object TextGridRectifier {
@@ -96,12 +100,22 @@ object TextGridRectifier {
         var estSlope: Float = 0f
     )
 
-    fun analyze(src: ImageBuffer): RectificationResult {
+    fun analyze(
+        src: ImageBuffer,
+        externalText: TextDetectionResult? = null
+    ): RectificationResult {
         val small = ImageOps.downsample(src, MAX_DIM)
         val w = small.width
         val h = small.height
+        val neuralText = externalText?.takeIf { it.engineTag.contains("Neural") }
+        val outEngineTag = externalText?.engineTag ?: "Struktural"
+        val outWordCount = externalText?.wordCount ?: 0
         if (w < 60 || h < 60) {
-            return RectificationResult(0f, null, 0, 0, 0f, "Ukuran terlalu kecil")
+            return RectificationResult(
+                0f, null, 0, 0, 0f, "Ukuran terlalu kecil",
+                detectedWordCount = outWordCount,
+                ocrEngineTag = outEngineTag
+            )
         }
 
         val n = w * h
@@ -129,8 +143,12 @@ object TextGridRectifier {
                 inkCount++
             }
         }
-        if (inkCount < MIN_INK_PIXELS) {
-            return RectificationResult(0f, null, 0, 0, 0f, "Halaman kosong")
+        if (inkCount < MIN_INK_PIXELS && (neuralText == null || neuralText.lines.size < 2)) {
+            return RectificationResult(
+                0f, null, 0, 0, 0f, "Halaman kosong",
+                detectedWordCount = outWordCount,
+                ocrEngineTag = outEngineTag
+            )
         }
 
         // Step 3: Separate vertical & horizontal thin table borders from character glyphs
@@ -335,152 +353,236 @@ object TextGridRectifier {
             }
         }
 
-        // Step 4: Character-level start-to-end text-line baselines on non-border ink
-        val textOnly = BooleanArray(n) { ink[it] && !vEdge[it] && !hEdge[it] }
-        visited.fill(false)
-        val glyphs = ArrayList<Glyph>()
-        val maxGlyphH = (h * 0.07f).toInt().coerceAtLeast(8)
-        val maxGlyphW = (w * 0.14f).toInt().coerceAtLeast(8)
-        for (i in 0 until n) {
-            if (!textOnly[i] || visited[i]) continue
-            var head = 0
-            var tail = 0
-            visited[i] = true
-            queue[tail++] = i
-            var minX = w
-            var maxX = 0
-            var minY = h
-            var maxY = 0
-            while (head < tail) {
-                val cur = queue[head++]
-                val cx = cur % w
-                val cy = cur / w
-                if (cx < minX) minX = cx
-                if (cx > maxX) maxX = cx
-                if (cy < minY) minY = cy
-                if (cy > maxY) maxY = cy
-                val y0 = max(0, cy - 1)
-                val y1 = min(h - 1, cy + 1)
-                val x0 = max(0, cx - 1)
-                val x1 = min(w - 1, cx + 1)
-                for (ny in y0..y1) {
-                    val nr = ny * w
-                    for (nx in x0..x1) {
-                        val nb = nr + nx
-                        if (textOnly[nb] && !visited[nb]) {
-                            visited[nb] = true
-                            queue[tail++] = nb
-                        }
-                    }
-                }
-            }
-            val gh = maxY - minY + 1
-            val gw = maxX - minX + 1
-            if (gh in 3..maxGlyphH && gw in 2..maxGlyphW && tail >= 5) {
-                glyphs.add(Glyph(minX, maxX, minY, maxY, tail))
-            }
-        }
-
+        // Step 4: Text-line baselines from on-device Neural OCR (preferred) or structural glyphs
         var textLineCount = 0
         val lineStarts = ArrayList<Pair<Double, Double>>() // (y, x)
         val lineEnds = ArrayList<Pair<Double, Double>>()   // (y, x)
+        val detectedBoxes = ArrayList<DetectedTextBox>()
+        var neuralSkippedIllustration = false
 
-        if (glyphs.size >= 8) {
-            val heights = glyphs.map { it.h }.sorted()
-            val medH = heights[heights.size / 2].toFloat().coerceIn(5f, 28f)
-            val filtered = glyphs
-                .filter { it.h >= medH * 0.45f && it.h <= medH * 2.2f }
-                .sortedBy { it.minX }
+        if (neuralText != null) {
+            if (neuralText.lines.size >= 2) {
+                for (line in neuralText.lines) {
+                    val trimmed = line.text.trim()
+                    if (trimmed.length < 2) continue
+                    val tlX = line.topLeft.x * invW
+                    val tlY = line.topLeft.y * invH
+                    val trX = line.topRight.x * invW
+                    val trY = line.topRight.y * invH
+                    val brX = line.bottomRight.x * invW
+                    val brY = line.bottomRight.y * invH
+                    val blX = line.bottomLeft.x * invW
+                    val blY = line.bottomLeft.y * invH
 
-            val activeLines = ArrayList<TextLine>()
-            for (gl in filtered) {
-                var bestLine: TextLine? = null
-                var bestScore = Double.MAX_VALUE
-                val gx = gl.cx
-                val gy = gl.maxY.toFloat()
-                for (ln in activeLines) {
-                    val dx = gx - ln.lastX
-                    if (dx < -medH * 0.3f || dx > medH * 4.5f) continue
-                    val predY = ln.lastBaseY + ln.estSlope * dx
-                    val dy = abs(gy - predY)
-                    if (dy <= medH * 0.70f) {
-                        val score = dy * 2.0 + dx * 0.15
-                        if (score < bestScore) {
-                            bestScore = score
-                            bestLine = ln
+                    val spanX = (max(trX, brX) - min(tlX, blX)).toDouble()
+                    if (spanX < w * 0.07) continue
+
+                    val slope: Double
+                    val intercept: Double
+                    if (line.words.size >= 3) {
+                        val wc = line.words.size
+                        val xs = DoubleArray(wc) { 0.5 * (line.words[it].bottomLeft.x + line.words[it].bottomRight.x) * invW }
+                        val ys = DoubleArray(wc) { 0.5 * (line.words[it].bottomLeft.y + line.words[it].bottomRight.y) * invH }
+                        val fit = fitHuberLine(xs, ys, wc, delta = 1.8, iterations = 5)
+                        if (fit != null) {
+                            slope = fit.first
+                            intercept = fit.second
+                        } else {
+                            val dxb = (brX - blX).toDouble()
+                            if (abs(dxb) < 1.0) continue
+                            slope = (brY - blY).toDouble() / dxb
+                            intercept = blY - slope * blX
                         }
+                    } else {
+                        val dxb = (brX - blX).toDouble()
+                        if (abs(dxb) < 1.0) continue
+                        slope = (brY - blY).toDouble() / dxb
+                        intercept = blY - slope * blX
                     }
+                    if (abs(slope) >= 0.34) continue
+
+                    val midX = 0.5 * (blX + brX)
+                    val yCenter = slope * midX + intercept
+                    horizObs.add(SlopeObs(yCenter, slope, spanX * 1.8))
+
+                    val gx1 = (blX / invW).coerceIn(0f, 1f)
+                    val gy1 = ((slope * blX + intercept) / invH).toFloat().coerceIn(0f, 1f)
+                    val gx2 = (brX / invW).coerceIn(0f, 1f)
+                    val gy2 = ((slope * brX + intercept) / invH).toFloat().coerceIn(0f, 1f)
+                    rawTextGuides.add(spanX to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = false))
+
+                    detectedBoxes.add(
+                        DetectedTextBox(
+                            text = trimmed,
+                            topLeft = line.topLeft,
+                            topRight = line.topRight,
+                            bottomRight = line.bottomRight,
+                            bottomLeft = line.bottomLeft
+                        )
+                    )
+                    textLineCount++
+                    lineStarts.add(0.5 * (tlY + blY) to 0.5 * (tlX + blX))
+                    lineEnds.add(0.5 * (trY + brY) to 0.5 * (trX + brX))
                 }
-                if (bestLine == null) {
-                    activeLines.add(TextLine(mutableListOf(gl), gx, gy))
-                } else {
-                    bestLine.glyphs.add(gl)
-                    if (bestLine.glyphs.size >= 3) {
-                        val first = bestLine.glyphs.first()
-                        val span = gx - first.cx
-                        if (span > medH * 2f) {
-                            val s = (gy - first.maxY) / span
-                            if (abs(s) < 0.32f) {
-                                bestLine.estSlope = bestLine.estSlope * 0.6f + s * 0.4f
+            } else {
+                // Pure illustration/photo verified by Neural OCR: do NOT run noisy glyph tracking
+                neuralSkippedIllustration = true
+            }
+        } else {
+            val textOnly = BooleanArray(n) { ink[it] && !vEdge[it] && !hEdge[it] }
+            visited.fill(false)
+            val glyphs = ArrayList<Glyph>()
+            val maxGlyphH = (h * 0.07f).toInt().coerceAtLeast(8)
+            val maxGlyphW = (w * 0.14f).toInt().coerceAtLeast(8)
+            for (i in 0 until n) {
+                if (!textOnly[i] || visited[i]) continue
+                var head = 0
+                var tail = 0
+                visited[i] = true
+                queue[tail++] = i
+                var minX = w
+                var maxX = 0
+                var minY = h
+                var maxY = 0
+                while (head < tail) {
+                    val cur = queue[head++]
+                    val cx = cur % w
+                    val cy = cur / w
+                    if (cx < minX) minX = cx
+                    if (cx > maxX) maxX = cx
+                    if (cy < minY) minY = cy
+                    if (cy > maxY) maxY = cy
+                    val y0 = max(0, cy - 1)
+                    val y1 = min(h - 1, cy + 1)
+                    val x0 = max(0, cx - 1)
+                    val x1 = min(w - 1, cx + 1)
+                    for (ny in y0..y1) {
+                        val nr = ny * w
+                        for (nx in x0..x1) {
+                            val nb = nr + nx
+                            if (textOnly[nb] && !visited[nb]) {
+                                visited[nb] = true
+                                queue[tail++] = nb
                             }
                         }
                     }
-                    bestLine.lastX = gx
-                    bestLine.lastBaseY = gy
+                }
+                val gh = maxY - minY + 1
+                val gw = maxX - minX + 1
+                if (gh in 3..maxGlyphH && gw in 2..maxGlyphW && tail >= 5) {
+                    glyphs.add(Glyph(minX, maxX, minY, maxY, tail))
                 }
             }
 
-            val minLineSpan = max(42, (w * 0.14f).toInt()).toDouble()
-            for (ln in activeLines) {
-                if (ln.glyphs.size < 5) continue
-                val first = ln.glyphs.first()
-                val last = ln.glyphs.last()
-                val spanX = (last.maxX - first.minX).toDouble()
-                if (spanX < minLineSpan) continue
+            if (glyphs.size >= 8) {
+                val heights = glyphs.map { it.h }.sorted()
+                val medH = heights[heights.size / 2].toFloat().coerceIn(5f, 28f)
+                val filtered = glyphs
+                    .filter { it.h >= medH * 0.45f && it.h <= medH * 2.2f }
+                    .sortedBy { it.minX }
 
-                val inkSpanRatio = ln.glyphs.sumOf { it.w }.toDouble() / max(1.0, spanX)
-                if (inkSpanRatio < 0.22) continue
-
-                val gaps = DoubleArray(ln.glyphs.size - 1) { k ->
-                    (ln.glyphs[k + 1].minX - ln.glyphs[k].maxX).toDouble().coerceAtLeast(0.0)
-                }
-                gaps.sort()
-                val medGap = gaps[gaps.size / 2]
-                if (medGap > medH * 3.0) continue
-
-                val gCount = ln.glyphs.size
-                val xs = DoubleArray(gCount) { ln.glyphs[it].cx.toDouble() }
-                val ys = DoubleArray(gCount) { ln.glyphs[it].maxY.toDouble() }
-                val fit = fitHuberLine(xs, ys, gCount, delta = 1.5, iterations = 5) ?: continue
-                val m = fit.first
-                val b = fit.second
-                if (abs(m) >= 0.32) continue
-
-                // Reject noisy lines with large baseline residual
-                var errSq = 0.0
-                var inliers = 0
-                val maxErr = (medH * 0.65f).toDouble()
-                for (k in 0 until gCount) {
-                    val r = abs(ys[k] - (m * xs[k] + b))
-                    if (r <= maxErr) {
-                        errSq += r * r
-                        inliers++
+                val activeLines = ArrayList<TextLine>()
+                for (gl in filtered) {
+                    var bestLine: TextLine? = null
+                    var bestScore = Double.MAX_VALUE
+                    val gx = gl.cx
+                    val gy = gl.maxY.toFloat()
+                    for (ln in activeLines) {
+                        val dx = gx - ln.lastX
+                        if (dx < -medH * 0.3f || dx > medH * 4.5f) continue
+                        val predY = ln.lastBaseY + ln.estSlope * dx
+                        val dy = abs(gy - predY)
+                        if (dy <= medH * 0.70f) {
+                            val score = dy * 2.0 + dx * 0.15
+                            if (score < bestScore) {
+                                bestScore = score
+                                bestLine = ln
+                            }
+                        }
+                    }
+                    if (bestLine == null) {
+                        activeLines.add(TextLine(mutableListOf(gl), gx, gy))
+                    } else {
+                        bestLine.glyphs.add(gl)
+                        if (bestLine.glyphs.size >= 3) {
+                            val first = bestLine.glyphs.first()
+                            val span = gx - first.cx
+                            if (span > medH * 2f) {
+                                val s = (gy - first.maxY) / span
+                                if (abs(s) < 0.32f) {
+                                    bestLine.estSlope = bestLine.estSlope * 0.6f + s * 0.4f
+                                }
+                            }
+                        }
+                        bestLine.lastX = gx
+                        bestLine.lastBaseY = gy
                     }
                 }
-                val rmse = if (inliers > 0) sqrt(errSq / inliers) else Double.MAX_VALUE
-                if (inliers < 4 || rmse >= medH * 0.45) continue
-                if (gCount == 5 && rmse >= medH * 0.25) continue
 
-                val yCenter = m * (first.minX + spanX * 0.5) + b
-                horizObs.add(SlopeObs(yCenter, m, spanX * 1.4))
-                val gx1 = (first.minX / invW).coerceIn(0f, 1f)
-                val gy1 = ((m * first.minX + b) / invH).toFloat().coerceIn(0f, 1f)
-                val gx2 = (last.maxX / invW).coerceIn(0f, 1f)
-                val gy2 = ((m * last.maxX + b) / invH).toFloat().coerceIn(0f, 1f)
-                rawTextGuides.add(spanX to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = false))
-                textLineCount++
-                lineStarts.add(first.cy.toDouble() to first.minX.toDouble())
-                lineEnds.add(last.cy.toDouble() to last.maxX.toDouble())
+                val minLineSpan = max(42, (w * 0.14f).toInt()).toDouble()
+                for (ln in activeLines) {
+                    if (ln.glyphs.size < 5) continue
+                    val first = ln.glyphs.first()
+                    val last = ln.glyphs.last()
+                    val spanX = (last.maxX - first.minX).toDouble()
+                    if (spanX < minLineSpan) continue
+
+                    val inkSpanRatio = ln.glyphs.sumOf { it.w }.toDouble() / max(1.0, spanX)
+                    if (inkSpanRatio < 0.22) continue
+
+                    val gaps = DoubleArray(ln.glyphs.size - 1) { k ->
+                        (ln.glyphs[k + 1].minX - ln.glyphs[k].maxX).toDouble().coerceAtLeast(0.0)
+                    }
+                    gaps.sort()
+                    val medGap = gaps[gaps.size / 2]
+                    if (medGap > medH * 3.0) continue
+
+                    val gCount = ln.glyphs.size
+                    val xs = DoubleArray(gCount) { ln.glyphs[it].cx.toDouble() }
+                    val ys = DoubleArray(gCount) { ln.glyphs[it].maxY.toDouble() }
+                    val fit = fitHuberLine(xs, ys, gCount, delta = 1.5, iterations = 5) ?: continue
+                    val m = fit.first
+                    val b = fit.second
+                    if (abs(m) >= 0.32) continue
+
+                    // Reject noisy lines with large baseline residual
+                    var errSq = 0.0
+                    var inliers = 0
+                    val maxErr = (medH * 0.65f).toDouble()
+                    for (k in 0 until gCount) {
+                        val r = abs(ys[k] - (m * xs[k] + b))
+                        if (r <= maxErr) {
+                            errSq += r * r
+                            inliers++
+                        }
+                    }
+                    val rmse = if (inliers > 0) sqrt(errSq / inliers) else Double.MAX_VALUE
+                    if (inliers < 4 || rmse >= medH * 0.45) continue
+                    if (gCount == 5 && rmse >= medH * 0.25) continue
+
+                    val yCenter = m * (first.minX + spanX * 0.5) + b
+                    horizObs.add(SlopeObs(yCenter, m, spanX * 1.4))
+                    val gx1 = (first.minX / invW).coerceIn(0f, 1f)
+                    val gy1 = ((m * first.minX + b) / invH).toFloat().coerceIn(0f, 1f)
+                    val gx2 = (last.maxX / invW).coerceIn(0f, 1f)
+                    val gy2 = ((m * last.maxX + b) / invH).toFloat().coerceIn(0f, 1f)
+                    rawTextGuides.add(spanX to DeskewGuideLine(gx1, gy1, gx2, gy2, isVertical = false))
+
+                    val boxMinY = (ln.glyphs.minOf { it.minY } / invH).coerceIn(0f, 1f)
+                    val boxMaxY = (ln.glyphs.maxOf { it.maxY } / invH).coerceIn(0f, 1f)
+                    detectedBoxes.add(
+                        DetectedTextBox(
+                            text = "",
+                            topLeft = PointF2D(gx1, boxMinY),
+                            topRight = PointF2D(gx2, boxMinY),
+                            bottomRight = PointF2D(gx2, boxMaxY),
+                            bottomLeft = PointF2D(gx1, boxMaxY)
+                        )
+                    )
+                    textLineCount++
+                    lineStarts.add(first.cy.toDouble() to first.minX.toDouble())
+                    lineEnds.add(last.cy.toDouble() to last.maxX.toDouble())
+                }
             }
         }
 
@@ -513,6 +615,22 @@ object TextGridRectifier {
             .take(10)
 
         // Step 6: Fit 2D slope fields and choose rigid rotation vs 2D print-flat homography
+        if (neuralSkippedIllustration && (rawRuleGuides.size < 4 || rawVertGuides.size < 2)) {
+            return RectificationResult(
+                deskewAngleDeg = 0f,
+                rectifyQuad = null,
+                textLineCount = textLineCount,
+                verticalGuideCount = 0,
+                confidence = 0.9f,
+                summary = "Sudah lurus (ilustrasi/grafis)",
+                horizontalGuides = emptyList(),
+                verticalGuides = emptyList(),
+                textBoxes = emptyList(),
+                detectedWordCount = outWordCount,
+                ocrEngineTag = outEngineTag
+            )
+        }
+
         if (horizObs.size < 2) {
             val dr = AutoDeskewer.detectSkewAngle(src)
             val trusted = dr.confidence >= 1.85f && abs(dr.angleDegrees) <= 8.0f
@@ -530,7 +648,10 @@ object TextGridRectifier {
                 confidence = if (trusted) dr.confidence else 0.5f,
                 summary = summary,
                 horizontalGuides = horizontalGuides,
-                verticalGuides = verticalGuides
+                verticalGuides = verticalGuides,
+                textBoxes = detectedBoxes,
+                detectedWordCount = outWordCount,
+                ocrEngineTag = outEngineTag
             )
         }
 
@@ -563,7 +684,10 @@ object TextGridRectifier {
                 confidence = 0.6f,
                 summary = "Sudah lurus (grafis/ilustrasi)",
                 horizontalGuides = emptyList(),
-                verticalGuides = emptyList()
+                verticalGuides = emptyList(),
+                textBoxes = emptyList(),
+                detectedWordCount = outWordCount,
+                ocrEngineTag = outEngineTag
             )
         }
 
@@ -652,7 +776,10 @@ object TextGridRectifier {
                     confidence = 2.2f,
                     summary = buildSummary(is2D = true, angleDeg = 0f, textLines = textLineCount, vertGuides = trustedVertCount),
                     horizontalGuides = horizontalGuides,
-                    verticalGuides = verticalGuides
+                    verticalGuides = verticalGuides,
+                    textBoxes = detectedBoxes,
+                    detectedWordCount = outWordCount,
+                    ocrEngineTag = outEngineTag
                 )
             }
         }
@@ -665,7 +792,10 @@ object TextGridRectifier {
             confidence = 1.8f,
             summary = buildSummary(is2D = false, angleDeg = pureDeskewDeg, textLines = textLineCount, vertGuides = trustedVertCount),
             horizontalGuides = horizontalGuides,
-            verticalGuides = verticalGuides
+            verticalGuides = verticalGuides,
+            textBoxes = detectedBoxes,
+            detectedWordCount = outWordCount,
+            ocrEngineTag = outEngineTag
         )
     }
 

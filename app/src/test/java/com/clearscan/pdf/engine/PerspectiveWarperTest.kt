@@ -265,4 +265,29 @@ class PerspectiveWarperTest {
         }
         assertEquals(CropQuad.FULL, PerspectiveWarper.detectResidualBorderCrop(ImageBuffer(w, h, clean)))
     }
+
+    @Test
+    fun cropQuadRotated90CwPreservesNormalizedCornerGeometry() {
+        val q = CropQuad(
+            topLeft = PointF2D(0.10f, 0.20f),
+            topRight = PointF2D(0.80f, 0.20f),
+            bottomRight = PointF2D(0.80f, 0.90f),
+            bottomLeft = PointF2D(0.10f, 0.90f)
+        )
+        assertEquals(q, q.rotated90Cw(0))
+        val r90 = q.rotated90Cw(90)
+        // Old top edge (y=0.20) becomes right edge (x=0.80); old left edge (x=0.10) becomes top edge (y=0.10)
+        assertEquals(0.10f, r90.topLeft.x, 0.001f)
+        assertEquals(0.10f, r90.topLeft.y, 0.001f)
+        assertEquals(0.80f, r90.topRight.x, 0.001f)
+        assertEquals(0.10f, r90.topRight.y, 0.001f)
+        assertEquals(0.80f, r90.bottomRight.x, 0.001f)
+        assertEquals(0.80f, r90.bottomRight.y, 0.001f)
+
+        val r360 = q.rotated90Cw(90).rotated90Cw(90).rotated90Cw(90).rotated90Cw(90)
+        assertEquals(q.topLeft.x, r360.topLeft.x, 0.001f)
+        assertEquals(q.topLeft.y, r360.topLeft.y, 0.001f)
+        assertEquals(q.bottomRight.x, r360.bottomRight.x, 0.001f)
+        assertEquals(q.bottomRight.y, r360.bottomRight.y, 0.001f)
+    }
 }

@@ -3,6 +3,7 @@ package com.clearscan.pdf.io
 import android.content.Context
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.DetectedTextLine
 import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.EraseStroke
@@ -111,6 +112,26 @@ object DocumentRepository {
             sb.append("]}")
         }
         sb.append("]},")
+        appendField(sb, "extractedText", page.extractedText); sb.append(',')
+        appendField(sb, "ocrWordCount", page.ocrWordCount); sb.append(',')
+        sb.append("\"ocrLines\":[")
+        val cappedLines = page.ocrLines.take(150)
+        cappedLines.forEachIndexed { li, line ->
+            if (li > 0) sb.append(',')
+            sb.append('[')
+                .append('"').append(escapeJson(line.text)).append("\",")
+                .append(line.topLeft.x.toDouble()).append(',')
+                .append(line.topLeft.y.toDouble()).append(',')
+                .append(line.topRight.x.toDouble()).append(',')
+                .append(line.topRight.y.toDouble()).append(',')
+                .append(line.bottomRight.x.toDouble()).append(',')
+                .append(line.bottomRight.y.toDouble()).append(',')
+                .append(line.bottomLeft.x.toDouble()).append(',')
+                .append(line.bottomLeft.y.toDouble()).append(',')
+                .append(line.angleDeg.toDouble())
+                .append(']')
+        }
+        sb.append("],")
         appendField(sb, "revision", page.revision)
         sb.append('}')
     }
@@ -230,8 +251,37 @@ object DocumentRepository {
             deskewSummary = obj["deskewSummary"] as? String ?: "",
             enhanceParams = enhance,
             cleanParams = parseCleanParams(obj["cleanParams"]),
+            extractedText = obj["extractedText"] as? String ?: "",
+            ocrWordCount = (obj["ocrWordCount"] as? Number)?.toInt() ?: 0,
+            ocrLines = parseOcrLines(obj["ocrLines"]),
             revision = (obj["revision"] as? Number)?.toInt() ?: 0
         )
+    }
+
+    private fun parseOcrLines(raw: Any?): List<DetectedTextLine> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val arr = entry as? List<*> ?: return@mapNotNull null
+            if (arr.size < 10) return@mapNotNull null
+            val text = arr[0] as? String ?: return@mapNotNull null
+            val tlX = (arr[1] as? Number)?.toFloat() ?: return@mapNotNull null
+            val tlY = (arr[2] as? Number)?.toFloat() ?: return@mapNotNull null
+            val trX = (arr[3] as? Number)?.toFloat() ?: return@mapNotNull null
+            val trY = (arr[4] as? Number)?.toFloat() ?: return@mapNotNull null
+            val brX = (arr[5] as? Number)?.toFloat() ?: return@mapNotNull null
+            val brY = (arr[6] as? Number)?.toFloat() ?: return@mapNotNull null
+            val blX = (arr[7] as? Number)?.toFloat() ?: return@mapNotNull null
+            val blY = (arr[8] as? Number)?.toFloat() ?: return@mapNotNull null
+            val angle = (arr[9] as? Number)?.toFloat() ?: 0f
+            DetectedTextLine(
+                text = text,
+                topLeft = PointF2D(tlX, tlY),
+                topRight = PointF2D(trX, trY),
+                bottomRight = PointF2D(brX, brY),
+                bottomLeft = PointF2D(blX, blY),
+                angleDeg = angle
+            )
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

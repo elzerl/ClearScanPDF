@@ -102,6 +102,26 @@ data class CropQuad(
         else -> this
     }
 
+    /**
+     * Rotates all 4 normalized corners clockwise by a multiple of 90° and re-orders them
+     * canonically so crop coordinates remain aligned with an auto-rotated image.
+     */
+    fun rotated90Cw(degrees: Int): CropQuad {
+        val norm = ((degrees % 360) + 360) % 360
+        fun rot(p: PointF2D): PointF2D = when (norm) {
+            90 -> PointF2D(1f - p.y, p.x)
+            180 -> PointF2D(1f - p.x, 1f - p.y)
+            270 -> PointF2D(p.y, 1f - p.x)
+            else -> p
+        }
+        return if (norm == 0) this else CropQuad(
+            topLeft = rot(topLeft),
+            topRight = rot(topRight),
+            bottomRight = rot(bottomRight),
+            bottomLeft = rot(bottomLeft)
+        ).clamped().ordered()
+    }
+
     companion object {
         val FULL = CropQuad(
             topLeft = PointF2D(0f, 0f),

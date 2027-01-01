@@ -229,6 +229,34 @@ object PdfIoManager {
                     val top = (pageH - drawH) * 0.5f
 
                     canvas.drawBitmap(compactBmp, null, RectF(left, top, left + drawW, top + drawH), drawPaint)
+
+                    if (page.ocrLines.isNotEmpty()) {
+                        runCatching {
+                            val ocrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.argb(1, 0, 0, 0)
+                            }
+                            for (line in page.ocrLines) {
+                                val text = line.text.trim()
+                                if (text.isEmpty()) continue
+                                val lineW = kotlin.math.hypot(
+                                    (line.bottomRight.x - line.bottomLeft.x) * drawW,
+                                    (line.bottomRight.y - line.bottomLeft.y) * drawH
+                                ).coerceAtLeast(1f)
+                                val lineH = kotlin.math.hypot(
+                                    (line.bottomLeft.x - line.topLeft.x) * drawW,
+                                    (line.bottomLeft.y - line.topLeft.y) * drawH
+                                ).coerceAtLeast(4f)
+                                ocrPaint.textSize = (lineH * 0.85f).coerceIn(4f, 48f)
+                                ocrPaint.textScaleX = 1f
+                                val measured = ocrPaint.measureText(text).coerceAtLeast(1f)
+                                ocrPaint.textScaleX = (lineW / measured).coerceIn(0.35f, 3.0f)
+                                val bx = left + line.bottomLeft.x * drawW
+                                val by = top + line.bottomLeft.y * drawH
+                                canvas.drawText(text, bx, by, ocrPaint)
+                            }
+                        }
+                    }
+
                     document.finishPage(pdfPage)
                 } finally {
                     compactBmp.recycle()

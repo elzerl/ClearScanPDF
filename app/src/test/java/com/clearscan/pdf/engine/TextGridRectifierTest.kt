@@ -288,4 +288,126 @@ class TextGridRectifierTest {
         assertNull("Illustrated page should NOT trigger hallucinated 2D warp: ${res.summary}", res.rectifyQuad)
         assertTrue("Illustrated page should stay nearly upright (<= 1.0°), got ${res.deskewAngleDeg}", abs(res.deskewAngleDeg) <= 1.0f)
     }
+
+    @Test
+    fun neuralExternalTextLinesRectifySkewedPageAndProduceTextBoxes() {
+        val w = 600
+        val h = 800
+        val buf = ImageBuffer(w, h, IntArray(w * h) { rgb(252, 252, 252) })
+
+        // (a) Rigidly rotated +4.6° CW in pixel space around (300, 400) so margins also tilt
+        val rad = Math.toRadians(4.6)
+        val cosT = kotlin.math.cos(rad)
+        val sinT = kotlin.math.sin(rad)
+        val cx = 300.0
+        val cy = 400.0
+        fun rot(px: Double, py: Double): PointF2D {
+            val dx = px - cx
+            val dy = py - cy
+            val rx = cx + dx * cosT - dy * sinT
+            val ry = cy + dx * sinT + dy * cosT
+            return PointF2D((rx / w).toFloat(), (ry / h).toFloat())
+        }
+        val rigidLines = (0 until 8).map { i ->
+            val yTop = 120.0 + i * 72.0
+            DetectedTextLine(
+                text = "Dokumen uji neural baris ke $i",
+                topLeft = rot(90.0, yTop),
+                topRight = rot(510.0, yTop),
+                bottomRight = rot(510.0, yTop + 20.0),
+                bottomLeft = rot(90.0, yTop + 20.0),
+                angleDeg = 4.6f
+            )
+        }
+        val rigidNeural = TextDetectionResult(
+            lines = rigidLines,
+            fullText = rigidLines.joinToString("\n") { it.text },
+            wordCount = 48,
+            engineTag = "AI Neural OCR"
+        )
+        val rigidRes = TextGridRectifier.analyze(buf, rigidNeural)
+        org.junit.Assert.assertEquals("AI Neural OCR", rigidRes.ocrEngineTag)
+        org.junit.Assert.assertEquals(48, rigidRes.detectedWordCount)
+        org.junit.Assert.assertEquals(8, rigidRes.textBoxes.size)
+        org.junit.Assert.assertEquals(8, rigidRes.textLineCount)
+        assertNull("Rigidly rotated neural text should use pure rotation, not 2D warp: ${rigidRes.summary}", rigidRes.rectifyQuad)
+        assertTrue(
+            "Expected negative CW correction near -4.6° (got ${rigidRes.deskewAngleDeg})",
+            rigidRes.deskewAngleDeg in -5.6f..-3.6f
+        )
+
+        // (b) Sheared parallelogram: vertical margins x=0.10..0.90 with sloped baselines
+        val shearedLines = (0 until 8).map { i ->
+            val yL = 0.14f + i * 0.09f
+            val yR = yL + 0.064f
+            DetectedTextLine(
+                text = "Dokumen uji geser baris ke $i",
+                topLeft = PointF2D(0.10f, yL - 0.025f),
+                topRight = PointF2D(0.90f, yR - 0.025f),
+                bottomRight = PointF2D(0.90f, yR),
+                bottomLeft = PointF2D(0.10f, yL),
+                angleDeg = 6.1f
+            )
+        }
+        val shearedNeural = TextDetectionResult(
+            lines = shearedLines,
+            fullText = shearedLines.joinToString("\n") { it.text },
+            wordCount = 48,
+            engineTag = "AI Neural OCR"
+        )
+        val shearedRes = TextGridRectifier.analyze(buf, shearedNeural)
+        org.junit.Assert.assertEquals(8, shearedRes.textBoxes.size)
+        assertTrue("Sheared neural text should trigger 2D rectifyQuad: ${shearedRes.summary}", shearedRes.rectifyQuad != null)
+    }
+
+    @Test
+    fun neuralEmptyTextOnIllustrationPreventsFalseRectification() {
+        val w = 600
+        val h = 800
+        val pixels = IntArray(w * h) { rgb(255, 255, 255) }
+        val ink = rgb(35, 35, 35)
+        // Draw slanted parallel strokes mimicking a cartoon roof/table with zero OCR words
+        for (k in 0 until 6) {
+            val y0 = 260 + k * 45
+            for (x in 150 until 470) {
+                val y = y0 + ((x - 150) * 0.14).roundToInt()
+                if (y in 0 until h) pixels[y * w + x] = ink
+            }
+        }
+        val emptyNeural = TextDetectionResult(
+            lines = emptyList(),
+            fullText = "",
+            wordCount = 0,
+            engineTag = "AI Neural OCR"
+        )
+        val res = TextGridRectifier.analyze(ImageBuffer(w, h, pixels), emptyNeural)
+        assertNull("Empty neural OCR illustration must not warp: ${res.summary}", res.rectifyQuad)
+        org.junit.Assert.assertEquals(0f, res.deskewAngleDeg, 0.01f)
+        assertTrue("Expected empty textBoxes on illustration", res.textBoxes.isEmpty())
+    }
+
+    @Test
+    fun cardinalOrientationDetectorIdentifiesUpsideDownAndSidewaysText() {
+        fun makeLines(dx: Float, dy: Float): List<DetectedTextLine> = (0 until 5).map { i ->
+            val sx = 0.2f + (if (abs(dy) > abs(dx)) i * 0.1f else 0f)
+            val sy = 0.2f + (if (abs(dx) >= abs(dy)) i * 0.1f else 0f)
+            DetectedTextLine(
+                text = "Baris orientasi otomatis $i",
+                topLeft = PointF2D(sx, sy),
+                topRight = PointF2D(sx + dx, sy + dy),
+                bottomRight = PointF2D(sx + dx, sy + dy + 0.03f),
+                bottomLeft = PointF2D(sx, sy + 0.03f)
+            )
+        }
+        // Upright -> 0
+        org.junit.Assert.assertEquals(0, TextOrientationAnalyzer.detectCardinalRotation90(makeLines(0.5f, 0.01f)))
+        // Upside down (±180°) -> 180
+        org.junit.Assert.assertEquals(180, TextOrientationAnalyzer.detectCardinalRotation90(makeLines(-0.5f, 0.01f)))
+        // Reading downward (+90°) -> needs 270° CW
+        org.junit.Assert.assertEquals(270, TextOrientationAnalyzer.detectCardinalRotation90(makeLines(0.01f, 0.5f)))
+        // Reading upward (-90°) -> needs 90° CW
+        org.junit.Assert.assertEquals(90, TextOrientationAnalyzer.detectCardinalRotation90(makeLines(0.01f, -0.5f)))
+        // Too few lines -> stays 0
+        org.junit.Assert.assertEquals(0, TextOrientationAnalyzer.detectCardinalRotation90(makeLines(-0.5f, 0f).take(2)))
+    }
 }

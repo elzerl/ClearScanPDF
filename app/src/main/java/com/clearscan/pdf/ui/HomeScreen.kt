@@ -581,7 +581,7 @@ fun HomeScreen(
                                     desc = if (q.isNotEmpty()) {
                                         "Tidak ada file PDF yang cocok dengan \"$q\"."
                                     } else {
-                                        "Buka salah satu Dokumen Scan lalu ketuk \"Ekspor PDF\" agar file PDF tersimpan rapi di daftar ini dan folder Downloads/ClearScanPDF."
+                                        "Ketuk tombol \"Ekspor\" pada salah satu Dokumen Scan agar file PDF tersimpan rapi di daftar ini dan folder Downloads/ClearScanPDF."
                                     },
                                     primaryLabel = if (q.isNotEmpty()) "Reset Pencarian" else "Lihat Dokumen Scan",
                                     onPrimary = {

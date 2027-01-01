@@ -525,4 +525,55 @@ class MagicColorProcessorTest {
             MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, bwLineArt))
         )
     }
+
+    @Test
+    fun chooseRecommendedPresetUsesTextDensityToKeepPrintedDocsCrispAndIllustrationsCamScanPro() {
+        val w = 300
+        val h = 400
+        // White printed document with ~9% blue stamp/header (would normally trip CAMSCAN_PRO without OCR info)
+        val printedForm = IntArray(w * h) { rgb(248, 248, 248) }
+        for (y in 20 until 56) {
+            for (x in 20 until 280) {
+                printedForm[y * w + x] = rgb(70, 120, 210)
+            }
+        }
+        val denseLines = (0 until 10).map { idx ->
+            val y = 0.20f + idx * 0.06f
+            DetectedTextLine(
+                text = "Baris dokumen resmi nomor $idx teks cetak",
+                topLeft = PointF2D(0.10f, y),
+                topRight = PointF2D(0.90f, y),
+                bottomRight = PointF2D(0.90f, y + 0.03f),
+                bottomLeft = PointF2D(0.10f, y + 0.03f)
+            )
+        }
+        val denseText = TextDetectionResult(
+            lines = denseLines,
+            fullText = denseLines.joinToString("\n") { it.text },
+            wordCount = 60,
+            engineTag = "AI Neural OCR"
+        )
+        assertEquals(
+            FilterPreset.AI_CLARITY,
+            MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, printedForm), denseText)
+        )
+
+        // Sparse-text illustration with gentle pastel tint (~4%) stays CAMSCAN_PRO
+        val illus = IntArray(w * h) { rgb(252, 252, 252) }
+        for (y in 120 until 200) {
+            for (x in 110 until 170) {
+                illus[y * w + x] = rgb(245, 206, 224)
+            }
+        }
+        val sparseText = TextDetectionResult(
+            lines = emptyList(),
+            fullText = "",
+            wordCount = 0,
+            engineTag = "AI Neural OCR"
+        )
+        assertEquals(
+            FilterPreset.CAMSCAN_PRO,
+            MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, illus), sparseText)
+        )
+    }
 }

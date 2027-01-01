@@ -167,8 +167,7 @@ class MainActivity : ComponentActivity() {
                                 onMagicColorAll = { controller.applyMagicColorAllPages(doc.id) },
                                 onOpenPage = { pageId -> controller.openEditor(doc.id, pageId) },
                                 onMovePage = { from, to -> controller.movePage(doc.id, from, to) },
-                                onDeletePage = { pageId -> controller.deletePage(doc.id, pageId) },
-                                onExportPdf = { controller.openExportDialog(doc.id) }
+                                onDeletePage = { pageId -> controller.deletePage(doc.id, pageId) }
                             )
                         }
                     }
@@ -180,9 +179,10 @@ class MainActivity : ComponentActivity() {
                             pages = targetDoc?.pages.orEmpty(),
                             engineMode = state.engineMode,
                             targetDocumentTitle = targetDoc?.title,
-                            onCapture = { file, liveQuad, singlePageMode ->
+                            processingActive = state.scanProcessing != null,
+                            onCapture = { file, liveQuad, autoProcessMode ->
                                 controller.addCameraCaptureFile(
-                                    file, liveQuad, singlePageMode, targetDocId = screen.targetDocId
+                                    file, liveQuad, autoProcessMode, targetDocId = screen.targetDocId
                                 )
                             },
                             onLaunchMlKit = { launchMlKitScanner(targetDocId = screen.targetDocId) },
@@ -255,7 +255,10 @@ class MainActivity : ComponentActivity() {
                                 onSnapMagnetCrop = { controller.snapCropDraftWithMagnet() },
                                 onAutoDetectCrop = { controller.autoDetectCropDraft() },
                                 onSetFullCrop = { controller.setFullCropDraft() },
-                                onApplyCrop = { controller.applyCropDraft() }
+                                onApplyCrop = { controller.applyCropDraft() },
+                                onExtractText = { forceRefresh, onDone ->
+                                    controller.runOcrOnCurrentEditorPage(forceRefresh, onDone)
+                                }
                             )
                         }
                     }

@@ -31,7 +31,10 @@ object MagicColorProcessor {
      * - [FilterPreset.MAGIC_COLOR] for aged/yellowed paper documents
      * - [FilterPreset.AI_CLARITY] for neutral white text/table pages
      */
-    fun chooseRecommendedPreset(src: ImageBuffer): FilterPreset {
+    fun chooseRecommendedPreset(
+        src: ImageBuffer,
+        textInfo: TextDetectionResult? = null
+    ): FilterPreset {
         val small = ImageOps.downsample(src, 200)
         val n = small.width * small.height
         if (n <= 0) return FilterPreset.AI_CLARITY
@@ -96,11 +99,24 @@ object MagicColorProcessor {
         val vividFrac = vividNormCount.toFloat() / n.toFloat()
         val pastelDivFrac = pastelDivCount.toFloat() / n.toFloat()
         val midtoneFrac = midtoneCount.toFloat() / n.toFloat()
+        val docPreset = if ((p90R - p90B) > 16) FilterPreset.MAGIC_COLOR else FilterPreset.AI_CLARITY
+
+        if (textInfo != null) {
+            // Dense printed document with minor stamps/headers stays razor-sharp (MAGIC_COLOR / AI_CLARITY)
+            if (textInfo.lines.size >= 6 && textInfo.wordCount >= 25 && vividFrac < 0.14f && pastelDivFrac < 0.12f) {
+                return docPreset
+            }
+            // Sparse-text illustration/coloring page keeps natural pastel tones (CAMSCAN_PRO)
+            if (textInfo.wordCount <= 8 && (pastelDivFrac >= 0.035f || vividFrac >= 0.045f)) {
+                return FilterPreset.CAMSCAN_PRO
+            }
+        }
+
         if (vividFrac >= 0.07f || pastelDivFrac >= 0.045f || (vividFrac >= 0.04f && midtoneFrac >= 0.40f)) {
             return FilterPreset.CAMSCAN_PRO
         }
 
-        return if ((p90R - p90B) > 16) FilterPreset.MAGIC_COLOR else FilterPreset.AI_CLARITY
+        return docPreset
     }
 
     fun enhance(src: ImageBuffer, params: EnhanceParams): ImageBuffer {

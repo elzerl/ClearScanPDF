@@ -118,7 +118,8 @@ fun CameraScreen(
     pages: List<ScannedPage>,
     engineMode: EngineMode,
     targetDocumentTitle: String? = null,
-    onCapture: (file: File, liveQuad: CropQuad?, singlePageMode: Boolean) -> Unit,
+    processingActive: Boolean = false,
+    onCapture: (file: File, liveQuad: CropQuad?, autoProcessMode: Boolean) -> Unit,
     onLaunchMlKit: () -> Unit,
     onPickGallery: () -> Unit,
     onDone: () -> Unit,
@@ -144,7 +145,7 @@ fun CameraScreen(
 
     var flashState by remember { mutableStateOf(CameraFlashState.OFF) }
     var showGrid by remember { mutableStateOf(false) }
-    var singlePageMode by remember { mutableStateOf(true) }
+    var autoProcessMode by remember { mutableStateOf(true) }
     var isCapturing by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
@@ -590,8 +591,13 @@ fun CameraScreen(
                             color = Color.Black.copy(alpha = 0.58f)
                         ) {
                             Text(
-                                text = if (liveQuad != null) "Kertas terdeteksi • Ketuk rana" else "Arahkan ke dokumen penuh",
-                                color = if (liveQuad != null) Color(0xFF5EEAD4) else Color.White.copy(alpha = 0.82f),
+                                text = when {
+                                    processingActive -> "Memproses halaman sebelumnya..."
+                                    liveQuad != null && autoProcessMode -> "Kertas terdeteksi • Ketuk rana (Auto Proses)"
+                                    liveQuad != null -> "Kertas terdeteksi • Ketuk rana"
+                                    else -> "Arahkan ke dokumen penuh"
+                                },
+                                color = if (liveQuad != null && !processingActive) Color(0xFF5EEAD4) else Color.White.copy(alpha = 0.82f),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
@@ -599,7 +605,7 @@ fun CameraScreen(
                     }
                 }
 
-                // Bottom controls (Satu Halaman / Beberapa Halaman switcher + CamScanner shutter)
+                // Bottom controls (Auto Proses / Atur Potong switcher + CamScanner shutter)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -608,21 +614,21 @@ fun CameraScreen(
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Single vs Batch mode pill switcher
+                    // Auto-process vs manual crop mode pill switcher
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0xFF1F2937)
                     ) {
                         Row(modifier = Modifier.padding(3.dp)) {
                             ModePill(
-                                label = "Satu Halaman",
-                                selected = singlePageMode,
-                                onClick = { singlePageMode = true }
+                                label = "Auto Proses",
+                                selected = autoProcessMode,
+                                onClick = { if (!processingActive) autoProcessMode = true }
                             )
                             ModePill(
-                                label = "Beberapa Halaman",
-                                selected = !singlePageMode,
-                                onClick = { singlePageMode = false }
+                                label = "Atur Potong",
+                                selected = !autoProcessMode,
+                                onClick = { if (!processingActive) autoProcessMode = false }
                             )
                         }
                     }
@@ -640,7 +646,7 @@ fun CameraScreen(
                                 modifier = Modifier
                                     .width(88.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(onClick = onPickGallery)
+                                    .clickable(enabled = !processingActive, onClick = onPickGallery)
                                     .padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -660,7 +666,7 @@ fun CameraScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Color.White.copy(alpha = 0.14f))
                                         .border(1.5.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                                        .clickable(onClick = onDone),
+                                        .clickable(enabled = !processingActive, onClick = onDone),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (lastThumb != null) {
@@ -695,11 +701,11 @@ fun CameraScreen(
                                 .size(76.dp)
                                 .clip(CircleShape)
                                 .border(BorderStroke(4.dp, Color(0xFF2DD4BF)), CircleShape)
-                                .clickable(enabled = !isCapturing && imageCapture != null) {
+                                .clickable(enabled = !isCapturing && !processingActive && imageCapture != null) {
                                     val cap = imageCapture ?: return@clickable
                                     isCapturing = true
                                     val snapQuad = liveQuad
-                                    val isSingle = singlePageMode
+                                    val isAuto = autoProcessMode
                                     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
                                     val outFile = File(dir, "cap_${UUID.randomUUID()}.jpg")
                                     val opts = ImageCapture.OutputFileOptions.Builder(outFile).build()
@@ -709,7 +715,7 @@ fun CameraScreen(
                                         object : ImageCapture.OnImageSavedCallback {
                                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                                 isCapturing = false
-                                                onCapture(outFile, snapQuad, isSingle)
+                                                onCapture(outFile, snapQuad, isAuto)
                                             }
 
                                             override fun onError(exception: ImageCaptureException) {
@@ -722,7 +728,7 @@ fun CameraScreen(
                                 }
                                 .padding(6.dp)
                                 .clip(CircleShape)
-                                .background(if (isCapturing) EmeraldAccent else Color.White),
+                                .background(if (isCapturing || processingActive) EmeraldAccent.copy(alpha = 0.7f) else Color.White),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isCapturing) {

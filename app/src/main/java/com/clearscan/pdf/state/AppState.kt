@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.DeskewGuideLine
+import com.clearscan.pdf.engine.DetectedTextBox
+import com.clearscan.pdf.engine.DetectedTextLine
 import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
@@ -29,6 +31,9 @@ data class ScannedPage(
     val deskewSummary: String = "",
     val enhanceParams: EnhanceParams = FilterPreset.AI_CLARITY.defaultParams(),
     val cleanParams: CleanParams = CleanParams(),
+    val extractedText: String = "",
+    val ocrWordCount: Int = 0,
+    val ocrLines: List<DetectedTextLine> = emptyList(),
     val revision: Int = 0
 )
 
@@ -87,7 +92,14 @@ data class ScanProcessingState(
     val stageTitle: String,
     val stageDetail: String,
     val previewBitmap: Bitmap? = null,
-    val isEnhancedReady: Boolean = false
+    val isEnhancedReady: Boolean = false,
+    val detectedCropQuad: CropQuad? = null,
+    val detectedTextBoxes: List<DetectedTextBox> = emptyList(),
+    val horizontalGuides: List<DeskewGuideLine> = emptyList(),
+    val verticalGuides: List<DeskewGuideLine> = emptyList(),
+    val detectedWordCount: Int = 0,
+    val detectedLineCount: Int = 0,
+    val activePresetLabel: String = ""
 )
 
 data class BusyState(
