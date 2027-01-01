@@ -9,9 +9,11 @@ import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
+import com.clearscan.pdf.engine.PaperCornerSnapper
 import com.clearscan.pdf.engine.ProcessingEngine
 import com.clearscan.pdf.engine.defaultParams
 import com.clearscan.pdf.io.AndroidBitmapAdapter
+import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
 import com.clearscan.pdf.io.DocumentRepository
 import com.clearscan.pdf.io.ExportedPdfInfo
 import com.clearscan.pdf.io.PdfExportOptions
@@ -536,11 +538,7 @@ class ScannerController(private val appContext: Context) {
                         srcBmp.recycle()
                     }
                     try {
-                        val preset = if (ProcessingEngine.hasYellowPaperCast(cropped)) {
-                            FilterPreset.MAGIC_COLOR
-                        } else {
-                            FilterPreset.AI_CLARITY
-                        }
+                        val preset = ProcessingEngine.chooseRecommendedPreset(cropped)
                         val next = page.copy(
                             rotation90 = rot,
                             cropQuad = quad,
@@ -594,6 +592,7 @@ class ScannerController(private val appContext: Context) {
             val imported = ArrayList<ScannedPage>(uris.size)
             try {
                 val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan AI"))
+                val singleAutoAnimate = uris.size == 1
                 for ((i, uri) in uris.withIndex()) {
                     _uiState.update {
                         it.copy(busy = BusyState("Menyimpan halaman AI ${i + 1}/${uris.size}...", i + 1, uris.size))
@@ -603,7 +602,32 @@ class ScannerController(private val appContext: Context) {
                         val (rawW, rawH) = AndroidBitmapAdapter.preserveRawOrNormalizeUri(
                             appContext, uri, destFile, AndroidBitmapAdapter.MAX_RAW_DIM
                         )
-                        buildInitialPage(destFile, rawW, rawH, detectEdges = false, fallbackQuad = null, engine = engine)
+                        if (singleAutoAnimate) {
+                            val workBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(destFile, maxDim = 1400)
+                            val preset = try {
+                                ProcessingEngine.chooseRecommendedPreset(workBmp)
+                            } finally {
+                                workBmp.recycle()
+                            }
+                            val thumbFile = File(thumbsDir, "thumb_${UUID.randomUUID()}.jpg")
+                            val created = ScannedPage(
+                                sourceFilePath = destFile.absolutePath,
+                                thumbnailPath = thumbFile.absolutePath,
+                                sourceWidth = rawW,
+                                sourceHeight = rawH,
+                                rotation90 = 0,
+                                cropQuad = CropQuad.FULL,
+                                rectifyQuad = null,
+                                autoDeskewEnabled = true,
+                                deskewAngle = 0f,
+                                deskewSummary = "Menyiapkan Rata Cetak...",
+                                enhanceParams = preset.defaultParams()
+                            )
+                            regenerateThumbnailSync(created, engine)
+                            created
+                        } else {
+                            buildInitialPage(destFile, rawW, rawH, detectEdges = false, fallbackQuad = null, engine = engine)
+                        }
                     }
                     imported.add(page)
                 }
@@ -615,7 +639,7 @@ class ScannerController(private val appContext: Context) {
                     )
                 }
                 if (imported.size == 1) {
-                    openEditor(resolvedDocId, imported.first().id)
+                    openEditor(resolvedDocId, imported.first().id, autoAnimateDeskew = true)
                 } else {
                     openDocument(resolvedDocId)
                 }
@@ -760,11 +784,7 @@ class ScannerController(private val appContext: Context) {
             val cropped = ProcessingEngine.processGeometry(workBmp, 0, cropQuad, 0f, engine, maxOutDim = 1800)
             try {
                 val rect = ProcessingEngine.analyzeRectification(cropped)
-                val preset = if (ProcessingEngine.hasYellowPaperCast(cropped)) {
-                    FilterPreset.MAGIC_COLOR
-                } else {
-                    FilterPreset.AI_CLARITY
-                }
+                val preset = ProcessingEngine.chooseRecommendedPreset(cropped)
                 val params = preset.defaultParams()
 
                 val thumbFile = File(thumbsDir, "thumb_${UUID.randomUUID()}.jpg")
@@ -1155,6 +1175,42 @@ class ScannerController(private val appContext: Context) {
 
     fun updateCropDraft(quad: CropQuad) {
         _uiState.update { it.copy(editor = it.editor.copy(cropDraft = quad.clamped())) }
+    }
+
+    fun snapCropDraftWithMagnet() {
+        val currentDraft = _uiState.value.editor.cropDraft
+        val engine = _uiState.value.engineMode
+        val raw = cachedRawRotated
+        val (_, page) = currentEditorPage() ?: return
+
+        scope.launch {
+            val (snapped, lockedCount) = withContext(Dispatchers.Default) {
+                val ownsBmp: Boolean
+                val bmp = if (raw != null && !raw.isRecycled) {
+                    ownsBmp = false
+                    raw
+                } else {
+                    ownsBmp = true
+                    val decoded = AndroidBitmapAdapter.decodeNormalizedBitmap(File(page.sourceFilePath), maxDim = 1400)
+                    val rot = ProcessingEngine.rotate90Bitmap(decoded, page.rotation90)
+                    if (rot !== decoded) decoded.recycle()
+                    rot
+                }
+                try {
+                    val det = ProcessingEngine.detectDocumentQuad(bmp, engine)
+                    val ext = if (!det.isFull()) det.asList() else emptyList()
+                    val snapper = PaperCornerSnapper.build(bmp.toImageBuffer(), externalCorners = ext)
+                    snapper.snapQuad(currentDraft)
+                } finally {
+                    if (ownsBmp && !bmp.isRecycled) bmp.recycle()
+                }
+            }
+            _uiState.update { it.copy(editor = it.editor.copy(cropDraft = snapped.clamped())) }
+            showToast(
+                if (lockedCount > 0) "Magnet mengunci $lockedCount sudut kertas"
+                else "Magnet tidak menemukan tepi baru — geser manual"
+            )
+        }
     }
 
     fun autoDetectCropDraft() {

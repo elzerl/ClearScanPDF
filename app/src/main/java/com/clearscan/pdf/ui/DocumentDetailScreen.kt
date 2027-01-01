@@ -206,8 +206,8 @@ fun DocumentDetailScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        QuickAddChip(Icons.Rounded.CameraAlt, "+ Kamera HD", onOpenCamera, primary = true)
-                        QuickAddChip(Icons.Rounded.AutoAwesome, "+ AI ML Kit", onLaunchMlKit)
+                        QuickAddChip(Icons.Rounded.AutoAwesome, "+ Scan AI Lokal", onLaunchMlKit, primary = true)
+                        QuickAddChip(Icons.Rounded.CameraAlt, "+ Kamera HD", onOpenCamera)
                         QuickAddChip(Icons.Rounded.PhotoLibrary, "+ Galeri", onImportGallery)
                         QuickAddChip(Icons.Rounded.PictureAsPdf, "+ PDF", onImportPdf)
                     }
@@ -268,18 +268,18 @@ fun DocumentDetailScreen(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Tambahkan lembar ke \"${document.title}\" lewat Kamera HD, AI ML Kit, Galeri, atau file PDF.",
+                                    text = "Tambahkan lembar ke \"${document.title}\" lewat Scan AI Lokal, Kamera HD, Galeri, atau file PDF.",
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )
                                 Button(
-                                    onClick = onOpenCamera,
+                                    onClick = onLaunchMlKit,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = TealPrimary)
                                 ) {
-                                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Scan Lembar Pertama")
+                                    Text("Scan AI Lembar Pertama")
                                 }
                             }
                         }

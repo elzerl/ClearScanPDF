@@ -90,4 +90,40 @@ class PaperCornerSnapperTest {
         assertEquals(center.x, res.point.x, 1e-5f)
         assertEquals(center.y, res.point.y, 1e-5f)
     }
+
+    @Test
+    fun snapQuadLocksOffsetHandlesToDetectedPaperCorners() {
+        val (img, trueQuad) = buildSheetOnDesk()
+        val snapper = PaperCornerSnapper.build(img, externalCorners = trueQuad.asList())
+
+        val offsetQuad = CropQuad(
+            topLeft = PointF2D(trueQuad.topLeft.x + 0.04f, trueQuad.topLeft.y + 0.03f),
+            topRight = PointF2D(trueQuad.topRight.x - 0.04f, trueQuad.topRight.y + 0.03f),
+            bottomRight = PointF2D(trueQuad.bottomRight.x - 0.03f, trueQuad.bottomRight.y - 0.04f),
+            bottomLeft = PointF2D(trueQuad.bottomLeft.x + 0.03f, trueQuad.bottomLeft.y - 0.03f)
+        )
+        val (locked, count) = snapper.snapQuad(offsetQuad)
+        assertEquals("Expected all 4 corners to lock onto paper quad", 4, count)
+        assertTrue(hypot(locked.topLeft.x - trueQuad.topLeft.x, locked.topLeft.y - trueQuad.topLeft.y) < 0.01f)
+        assertTrue(hypot(locked.bottomRight.x - trueQuad.bottomRight.x, locked.bottomRight.y - trueQuad.bottomRight.y) < 0.01f)
+    }
+
+    @Test
+    fun snapCornerInQuadProvidesOrthogonal90Assist() {
+        // Uniform image so no paper corner/edge interferes with 90-degree assist
+        val blank = ImageBuffer(300, 400, IntArray(300 * 400) { rgb(245, 245, 245) })
+        val snapper = PaperCornerSnapper.build(blank)
+
+        val almostRect = CropQuad(
+            topLeft = PointF2D(0.20f, 0.20f),
+            topRight = PointF2D(0.80f, 0.20f),
+            bottomRight = PointF2D(0.812f, 0.788f), // slightly off both x=0.80 and y=0.80
+            bottomLeft = PointF2D(0.20f, 0.80f)
+        )
+        val res = snapper.snapCornerInQuad(almostRect, cornerIdx = 2)
+        assertTrue("Expected 90° orthogonal snap assist", res.snapped)
+        assertEquals("Lurus 90°", res.label)
+        assertEquals(0.80f, res.point.x, 1e-4f)
+        assertEquals(0.80f, res.point.y, 1e-4f)
+    }
 }

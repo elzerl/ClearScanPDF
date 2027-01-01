@@ -28,13 +28,14 @@ class PaperCornerSnapper private constructor(
     private val gradMag: FloatArray,
     private val globalEdgeP90: Float,
     private val detectedCorners: List<PointF2D>,
-    private val harrisCorners: List<PointF2D>
+    private val harrisCorners: List<PointF2D>,
+    val magneticTargets: List<PointF2D>
 ) {
 
-    fun snapCorner(pt: PointF2D, snapRadiusNorm: Float = 0.045f): CornerSnapResult {
+    fun snapCorner(pt: PointF2D, snapRadiusNorm: Float = 0.068f): CornerSnapResult {
         val clamped = PointF2D(pt.x.coerceIn(0f, 1f), pt.y.coerceIn(0f, 1f))
 
-        // 1. Priority: detected document quad corners
+        // 1. Priority: detected document quad corners (OpenCV / DocumentEdgeDetector)
         var bestDet: PointF2D? = null
         var bestDetDist = snapRadiusNorm
         for (c in detectedCorners) {
@@ -48,9 +49,9 @@ class PaperCornerSnapper private constructor(
             return CornerSnapResult(bestDet, true, "Pojok Kertas")
         }
 
-        // 2. Harris corner peaks on closed luminance
+        // 2. Harris corner peaks (dual-scale: outer paper + inner frame/table)
         var bestHarris: PointF2D? = null
-        var bestHarrisDist = snapRadiusNorm * 0.85f
+        var bestHarrisDist = snapRadiusNorm * 0.90f
         for (c in harrisCorners) {
             val d = hypot(clamped.x - c.x, clamped.y - c.y)
             if (d <= bestHarrisDist) {
@@ -63,10 +64,10 @@ class PaperCornerSnapper private constructor(
         }
 
         // 3. Local strong gradient-ridge snap
-        val radPx = max(2, (max(w, h) * 0.022f).roundToInt())
+        val radPx = max(3, (max(w, h) * 0.032f).roundToInt())
         val cx = (clamped.x * (w - 1)).roundToInt().coerceIn(1, w - 2)
         val cy = (clamped.y * (h - 1)).roundToInt().coerceIn(1, h - 2)
-        val minThresh = max(45f, globalEdgeP90 * 0.75f)
+        val minThresh = max(40f, globalEdgeP90 * 0.65f)
         var bestMag = minThresh
         var bestX = -1
         var bestY = -1
@@ -99,7 +100,91 @@ class PaperCornerSnapper private constructor(
         return CornerSnapResult(clamped, false, "")
     }
 
-    fun snapEdge(quad: CropQuad, edgeIndex: Int, snapRadiusNorm: Float = 0.032f): Pair<CropQuad, Boolean> {
+    /**
+     * Snaps corner [cornerIdx] inside [quad]: prioritizes detected corners, Harris peaks,
+     * and gradient ridges, then falls back to 90-degree orthogonal alignment with neighbor corners.
+     */
+    fun snapCornerInQuad(
+        quad: CropQuad,
+        cornerIdx: Int,
+        snapRadiusNorm: Float = 0.068f
+    ): CornerSnapResult {
+        val pts = quad.asList()
+        val pt = pts[cornerIdx]
+        val baseSnap = snapCorner(pt, snapRadiusNorm)
+        if (baseSnap.snapped) return baseSnap
+
+        val hNeighborIdx = when (cornerIdx) {
+            0 -> 1
+            1 -> 0
+            2 -> 3
+            else -> 2
+        }
+        val vNeighborIdx = when (cornerIdx) {
+            0 -> 3
+            1 -> 2
+            2 -> 1
+            else -> 0
+        }
+        val hN = pts[hNeighborIdx]
+        val vN = pts[vNeighborIdx]
+        var nx = baseSnap.point.x
+        var ny = baseSnap.point.y
+        var ortho = false
+        if (abs(ny - hN.y) <= 0.022f) {
+            ny = hN.y
+            ortho = true
+        }
+        if (abs(nx - vN.x) <= 0.022f) {
+            nx = vN.x
+            ortho = true
+        }
+        return if (ortho) {
+            CornerSnapResult(PointF2D(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f)), true, "Lurus 90°")
+        } else {
+            baseSnap
+        }
+    }
+
+    /**
+     * One-tap magnetic lock: snaps all 4 handles of [quad] onto detected paper corners
+     * (or strongest nearby corners/edges). Returns updated quad and count of locked corners.
+     */
+    fun snapQuad(quad: CropQuad): Pair<CropQuad, Int> {
+        if (quad.isFull() && detectedCorners.size == 4) {
+            return CropQuad(
+                detectedCorners[0],
+                detectedCorners[1],
+                detectedCorners[2],
+                detectedCorners[3]
+            ).clamped().ordered() to 4
+        }
+
+        val pts = quad.asList().toMutableList()
+        val snappedFlags = BooleanArray(4)
+        var lockedCount = 0
+        for (i in 0 until 4) {
+            val res = snapCorner(pts[i], snapRadiusNorm = 0.09f)
+            if (res.snapped) {
+                pts[i] = res.point
+                snappedFlags[i] = true
+                lockedCount++
+            }
+        }
+        var current = CropQuad(pts[0], pts[1], pts[2], pts[3]).clamped().ordered()
+        for (edge in 0..3) {
+            val nextIdx = (edge + 1) % 4
+            if (!snappedFlags[edge] || !snappedFlags[nextIdx]) {
+                val (edgeQuad, snapped) = snapEdge(current, edge, snapRadiusNorm = 0.055f)
+                if (snapped) {
+                    current = edgeQuad.clamped().ordered()
+                }
+            }
+        }
+        return current to lockedCount
+    }
+
+    fun snapEdge(quad: CropQuad, edgeIndex: Int, snapRadiusNorm: Float = 0.048f): Pair<CropQuad, Boolean> {
         val pts = quad.asList()
         val a = pts[edgeIndex]
         val b = pts[(edgeIndex + 1) % 4]
@@ -114,7 +199,7 @@ class PaperCornerSnapper private constructor(
 
         val step = 1f / max(w, h).toFloat()
         val maxSteps = max(2, (snapRadiusNorm / step).roundToInt())
-        val minScore = max(32f, globalEdgeP90 * 0.55f)
+        val minScore = max(28f, globalEdgeP90 * 0.50f)
 
         fun scoreAt(shiftNorm: Float): Float {
             var acc = 0f
@@ -158,7 +243,7 @@ class PaperCornerSnapper private constructor(
     }
 
     companion object {
-        fun build(src: ImageBuffer): PaperCornerSnapper {
+        fun build(src: ImageBuffer, externalCorners: List<PointF2D> = emptyList()): PaperCornerSnapper {
             val small = ImageOps.downsample(src, 320)
             val w = small.width
             val h = small.height
@@ -166,13 +251,96 @@ class PaperCornerSnapper private constructor(
 
             val lum = FloatArray(n) { ImageOps.luminance(small.pixels[it]) }
             val closed = morphologicalCloseGray(lum, w, h, max(2, min(w, h) / 60))
+            val light = boxBlur3x3(lum, w, h)
 
+            val (gxClosed, gyClosed, magClosed, p90Closed) = computeSobel(closed, w, h)
+            val (gxLight, gyLight, magLight, p90Light) = computeSobel(light, w, h)
+
+            // Dual-scale gradient fusion: outer paper edges + inner rectangular frames/tables
+            val gxArr = FloatArray(n)
+            val gyArr = FloatArray(n)
+            val magArr = FloatArray(n)
+            for (i in 0 until n) {
+                val ml = magLight[i] * 0.72f
+                if (magClosed[i] >= ml) {
+                    gxArr[i] = gxClosed[i]
+                    gyArr[i] = gyClosed[i]
+                    magArr[i] = magClosed[i]
+                } else {
+                    gxArr[i] = gxLight[i]
+                    gyArr[i] = gyLight[i]
+                    magArr[i] = ml
+                }
+            }
+            val edgeP90 = max(p90Closed, p90Light * 0.72f)
+
+            val harrisClosed = extractHarrisPeaks(gxClosed, gyClosed, w, h, limit = 24)
+            val harrisLight = extractHarrisPeaks(gxLight, gyLight, w, h, limit = 12)
+            val mergedHarris = ArrayList<PointF2D>(harrisClosed.size + harrisLight.size)
+            mergedHarris.addAll(harrisClosed)
+            for (pt in harrisLight) {
+                if (mergedHarris.none { hypot(it.x - pt.x, it.y - pt.y) < 0.03f }) {
+                    mergedHarris.add(pt)
+                }
+            }
+
+            val detQuad = DocumentEdgeDetector.detect(small)
+            val fallbackDet = if (!detQuad.isFull()) detQuad.asList() else emptyList()
+            val priorityCorners = if (externalCorners.size == 4) {
+                externalCorners.map { PointF2D(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) }
+            } else {
+                fallbackDet
+            }
+
+            val targets = ArrayList<PointF2D>(8)
+            for (c in priorityCorners) {
+                if (targets.size < 8) targets.add(c)
+            }
+            if (targets.size < 8) {
+                for (c in fallbackDet) {
+                    if (targets.size >= 8) break
+                    if (targets.none { hypot(it.x - c.x, it.y - c.y) < 0.04f }) targets.add(c)
+                }
+            }
+            if (targets.size < 8) {
+                for (c in mergedHarris) {
+                    if (targets.size >= 8) break
+                    if (targets.none { hypot(it.x - c.x, it.y - c.y) < 0.05f }) targets.add(c)
+                }
+            }
+
+            return PaperCornerSnapper(
+                w = w,
+                h = h,
+                gradX = gxArr,
+                gradY = gyArr,
+                gradMag = magArr,
+                globalEdgeP90 = edgeP90,
+                detectedCorners = priorityCorners,
+                harrisCorners = mergedHarris,
+                magneticTargets = targets
+            )
+        }
+
+        private class SobelData(
+            val gx: FloatArray,
+            val gy: FloatArray,
+            val mag: FloatArray,
+            val p90: Float
+        ) {
+            operator fun component1() = gx
+            operator fun component2() = gy
+            operator fun component3() = mag
+            operator fun component4() = p90
+        }
+
+        private fun computeSobel(field: FloatArray, w: Int, h: Int): SobelData {
+            val n = w * h
             val gxArr = FloatArray(n)
             val gyArr = FloatArray(n)
             val magArr = FloatArray(n)
             val hist = IntArray(256)
             var valid = 0
-
             for (y in 1 until h - 1) {
                 val ym = (y - 1) * w
                 val y0 = y * w
@@ -180,11 +348,11 @@ class PaperCornerSnapper private constructor(
                 for (x in 1 until w - 1) {
                     val xm = x - 1
                     val xp = x + 1
-                    val gx = -closed[ym + xm] + closed[ym + xp] -
-                        2f * closed[y0 + xm] + 2f * closed[y0 + xp] -
-                        closed[yp + xm] + closed[yp + xp]
-                    val gy = -closed[ym + xm] - 2f * closed[ym + x] - closed[ym + xp] +
-                        closed[yp + xm] + 2f * closed[yp + x] + closed[yp + xp]
+                    val gx = -field[ym + xm] + field[ym + xp] -
+                        2f * field[y0 + xm] + 2f * field[y0 + xp] -
+                        field[yp + xm] + field[yp + xp]
+                    val gy = -field[ym + xm] - 2f * field[ym + x] - field[ym + xp] +
+                        field[yp + xm] + 2f * field[yp + x] + field[yp + xp]
                     val m = sqrt(gx * gx + gy * gy)
                     val idx = y0 + x
                     gxArr[idx] = gx
@@ -194,12 +362,18 @@ class PaperCornerSnapper private constructor(
                     valid++
                 }
             }
+            val p90 = if (valid > 0) ImageOps.histogramPercentile(hist, valid, 0.90f) * 4f else 80f
+            return SobelData(gxArr, gyArr, magArr, p90)
+        }
 
-            val edgeP90 = if (valid > 0) {
-                ImageOps.histogramPercentile(hist, valid, 0.90f) * 4f
-            } else 80f
-
-            // Harris corner response on 5x5 window
+        private fun extractHarrisPeaks(
+            gxArr: FloatArray,
+            gyArr: FloatArray,
+            w: Int,
+            h: Int,
+            limit: Int
+        ): List<PointF2D> {
+            val n = w * h
             val response = FloatArray(n)
             var maxR = 0f
             for (y in 3 until h - 3) {
@@ -228,7 +402,6 @@ class PaperCornerSnapper private constructor(
                 }
             }
 
-            // Non-maximum suppression (9x9) -> top 28 Harris corner peaks
             val peaks = ArrayList<Pair<PointF2D, Float>>()
             val rThresh = max(5000f, maxR * 0.12f)
             if (maxR > 5000f) {
@@ -254,24 +427,31 @@ class PaperCornerSnapper private constructor(
                     }
                 }
             }
-            val topHarris = peaks
-                .sortedByDescending { it.second }
-                .take(28)
-                .map { it.first }
+            return peaks.sortedByDescending { it.second }.take(limit).map { it.first }
+        }
 
-            val detQuad = DocumentEdgeDetector.detect(small)
-            val detCorners = if (!detQuad.isFull()) detQuad.asList() else emptyList()
-
-            return PaperCornerSnapper(
-                w = w,
-                h = h,
-                gradX = gxArr,
-                gradY = gyArr,
-                gradMag = magArr,
-                globalEdgeP90 = edgeP90,
-                detectedCorners = detCorners,
-                harrisCorners = topHarris
-            )
+        private fun boxBlur3x3(src: FloatArray, w: Int, h: Int): FloatArray {
+            val out = FloatArray(w * h)
+            for (y in 0 until h) {
+                val y0 = max(0, y - 1)
+                val y1 = min(h - 1, y + 1)
+                val row = y * w
+                for (x in 0 until w) {
+                    val x0 = max(0, x - 1)
+                    val x1 = min(w - 1, x + 1)
+                    var acc = 0f
+                    var cnt = 0
+                    for (ny in y0..y1) {
+                        val nr = ny * w
+                        for (nx in x0..x1) {
+                            acc += src[nr + nx]
+                            cnt++
+                        }
+                    }
+                    out[row + x] = acc / cnt.toFloat()
+                }
+            }
+            return out
         }
 
         private fun morphologicalCloseGray(src: FloatArray, w: Int, h: Int, radius: Int): FloatArray {
@@ -280,7 +460,6 @@ class PaperCornerSnapper private constructor(
             val dil = FloatArray(n)
             val ero = FloatArray(n)
 
-            // Dilate (max)
             for (y in 0 until h) {
                 val row = y * w
                 for (x in 0 until w) {
@@ -300,7 +479,6 @@ class PaperCornerSnapper private constructor(
                     dil[y * w + x] = m
                 }
             }
-            // Erode (min)
             for (y in 0 until h) {
                 val row = y * w
                 for (x in 0 until w) {

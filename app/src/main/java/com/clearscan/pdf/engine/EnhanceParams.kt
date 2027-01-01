@@ -2,6 +2,7 @@ package com.clearscan.pdf.engine
 
 enum class FilterPreset(val label: String) {
     ORIGINAL("Asli"),
+    CAMSCAN_PRO("CamScan Pro"),
     AI_CLARITY("AI HD"),
     MAGIC_COLOR("Magic Color"),
     SHARPEN("Mempertajam"),
@@ -36,6 +37,14 @@ fun FilterPreset.defaultParams(): EnhanceParams = when (this) {
         contrast = 0f,
         inkDetail = 0f,
         colorVibrance = 0.50f
+    )
+    FilterPreset.CAMSCAN_PRO -> EnhanceParams(
+        preset = this,
+        paperWhiten = 0.82f,
+        brightness = 0.04f,
+        contrast = 0.20f,
+        inkDetail = 0.56f,
+        colorVibrance = 0.68f
     )
     FilterPreset.AI_CLARITY -> EnhanceParams(
         preset = this,

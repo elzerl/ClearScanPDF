@@ -803,7 +803,11 @@ object OpenCvEngine {
             val n = w * h
 
             // 1. Gentle bilateral denoise preserves razor-sharp text strokes while cleaning ISO noise
-            val working = if (params.preset == FilterPreset.AI_CLARITY ||
+            val isCamScanPro = params.preset == FilterPreset.CAMSCAN_PRO
+            val working = if (isCamScanPro) {
+                Imgproc.bilateralFilter(srcBgr, denoisedBgr, 5, 14.0, 14.0)
+                denoisedBgr
+            } else if (params.preset == FilterPreset.AI_CLARITY ||
                 params.preset == FilterPreset.SHARPEN ||
                 params.inkDetail > 0.35f
             ) {
@@ -813,31 +817,36 @@ object OpenCvEngine {
                 srcBgr
             }
 
-            // 2. Estimate whiteness-coupled background illumination field in native C++ speed
+            // 2. Estimate illumination field (gentle global-anchored field for CamScan Pro)
             val whiten = params.paperWhiten.coerceIn(0f, 1f)
-            val flatBgr = if (whiten > 0.001f) {
-                applyFlatFieldWhiteningOpenCv(working, whiten)
-            } else {
-                working.clone()
+            val flatBgr = when {
+                isCamScanPro && whiten > 0.001f -> applyGentleFlatFieldOpenCv(working, (whiten * 0.90f).coerceIn(0f, 0.90f))
+                whiten > 0.001f -> applyFlatFieldWhiteningOpenCv(working, whiten)
+                else -> working.clone()
             }
 
-            // 3. CIE-LAB local adaptive CLAHE micro-clarity (AI_CLARITY, SHARPEN & MAGIC_COLOR)
-            val claheBgr = if (params.preset == FilterPreset.AI_CLARITY ||
+            // 3. CIE-LAB local adaptive CLAHE micro-clarity
+            val claheBgr = if (isCamScanPro ||
+                params.preset == FilterPreset.AI_CLARITY ||
                 params.preset == FilterPreset.SHARPEN ||
                 params.preset == FilterPreset.MAGIC_COLOR
             ) {
                 try {
                     val clip = when (params.preset) {
+                        FilterPreset.CAMSCAN_PRO -> 1.6
                         FilterPreset.SHARPEN -> 2.4
                         FilterPreset.AI_CLARITY -> 2.2
                         else -> 1.4
                     }
                     val blendWeight = when (params.preset) {
+                        FilterPreset.CAMSCAN_PRO -> 0.28f
                         FilterPreset.SHARPEN -> 0.48f
                         FilterPreset.AI_CLARITY -> 0.45f
                         else -> 0.25f
                     }
-                    applyInkOnlyClahe(flatBgr, clip, blendWeight)
+                    val maxL = if (isCamScanPro) 236 else 228
+                    val maxUpDelta = if (isCamScanPro) 10 else 8
+                    applyInkOnlyClahe(flatBgr, clip, blendWeight, maxL, maxUpDelta)
                 } finally {
                     flatBgr.release()
                 }
@@ -845,7 +854,7 @@ object OpenCvEngine {
                 flatBgr
             }
 
-            // 4. Chroma-aware high-pivot tone curve + ink pull + selective vibrance + preset mode
+            // 4. Chroma-aware tone curve / CamScan Pro highlight-shoulder curve
             val bgrBytes = ByteArray(n * 3)
             try {
                 claheBgr.get(0, 0, bgrBytes)
@@ -853,23 +862,30 @@ object OpenCvEngine {
                 claheBgr.release()
             }
 
-            applyChromaAwareToneCurveInPlace(bgrBytes, params)
+            if (isCamScanPro) {
+                applyCamScanProToneCurveInPlace(bgrBytes, params)
+            } else {
+                applyChromaAwareToneCurveInPlace(bgrBytes, params)
+            }
 
             outBgr.create(h, w, CvType.CV_8UC3)
             outBgr.put(0, 0, bgrBytes)
 
-            // 5. Background-safe OpenCV unsharp mask for razor-sharp thin text
+            // 5. Background-safe OpenCV unsharp mask for razor-sharp thin text & line-art
             val finalMat = if (params.inkDetail > 0.15f && w >= 3 && h >= 3) {
                 val mult = when (params.preset) {
+                    FilterPreset.CAMSCAN_PRO -> 1.02
                     FilterPreset.SHARPEN -> 1.02
                     FilterPreset.AI_CLARITY -> 0.95
                     FilterPreset.NO_SHADOW -> 0.65
                     else -> 0.78
                 }
+                val sigma = if (isCamScanPro) 1.0 else 1.1
+                val skipLum = if (isCamScanPro) 250f else 245f
                 val amount = (params.inkDetail - 0.15f) * mult
-                Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), 1.1)
+                Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), sigma)
                 Core.addWeighted(outBgr, 1.0 + amount, blurBgr, -amount, 0.0, sharpBgr)
-                // Restore pure-white paper pixels so backgrounds stay spotless
+                // Restore spotless white paper pixels so backgrounds stay clean
                 val origBgr = ByteArray(n * 3)
                 val sharpArr = ByteArray(n * 3)
                 outBgr.get(0, 0, origBgr)
@@ -880,7 +896,7 @@ object OpenCvEngine {
                     val g = origBgr[i + 1].toInt() and 0xFF
                     val r = origBgr[i + 2].toInt() and 0xFF
                     val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                    if (lum >= 245f) {
+                    if (lum >= skipLum) {
                         sharpArr[i] = origBgr[i]
                         sharpArr[i + 1] = origBgr[i + 1]
                         sharpArr[i + 2] = origBgr[i + 2]
@@ -907,6 +923,165 @@ object OpenCvEngine {
             blurBgr.release()
             sharpBgr.release()
             outRgba.release()
+        }
+    }
+
+    private fun applyGentleFlatFieldOpenCv(srcBgr: Mat, effWhiten: Float): Mat {
+        val w = srcBgr.cols()
+        val h = srcBgr.rows()
+        val small = Mat()
+        val bgSmall = Mat()
+        val bgBlur = Mat()
+        val bgFull = Mat()
+        val outMat = Mat()
+
+        return try {
+            val longest = max(w, h).toDouble()
+            val scale = if (longest > 240.0) 240.0 / longest else 1.0
+            val bw = max(8, (w * scale).roundToInt())
+            val bh = max(8, (h * scale).roundToInt())
+
+            Imgproc.resize(srcBgr, small, Size(bw.toDouble(), bh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            val smallBytes = ByteArray(bw * bh * 3)
+            small.get(0, 0, smallBytes)
+
+            val n = bw * bh
+            val lumArr = FloatArray(n)
+            val histRAll = IntArray(256)
+            val histGAll = IntArray(256)
+            val histBAll = IntArray(256)
+            val histRLow = IntArray(256)
+            val histGLow = IntArray(256)
+            val histBLow = IntArray(256)
+            var lowCount = 0
+            for (i in 0 until n) {
+                val b = smallBytes[i * 3].toInt() and 0xFF
+                val g = smallBytes[i * 3 + 1].toInt() and 0xFF
+                val r = smallBytes[i * 3 + 2].toInt() and 0xFF
+                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                val chroma = max(r, max(g, b)) - min(r, min(g, b))
+                lumArr[i] = lum
+                histRAll[r]++
+                histGAll[g]++
+                histBAll[b]++
+                if (chroma < 30 && lum >= 120f) {
+                    histRLow[r]++
+                    histGLow[g]++
+                    histBLow[b]++
+                    lowCount++
+                }
+            }
+
+            val useLow = lowCount >= (n * 0.12f).toInt()
+            val wbR = max(80f, ImageOps.histogramPercentile(if (useLow) histRLow else histRAll, if (useLow) lowCount else n, if (useLow) 0.92f else 0.94f).toFloat())
+            val wbG = max(80f, ImageOps.histogramPercentile(if (useLow) histGLow else histGAll, if (useLow) lowCount else n, if (useLow) 0.92f else 0.94f).toFloat())
+            val wbB = max(80f, ImageOps.histogramPercentile(if (useLow) histBLow else histBAll, if (useLow) lowCount else n, if (useLow) 0.92f else 0.94f).toFloat())
+            val wbLum = max(60f, 0.299f * wbR + 0.587f * wbG + 0.114f * wbB)
+
+            val rLarge = max(16, (min(bw, bh) * 0.18f).toInt())
+            val tmpLum = FloatArray(n)
+            val dilLum = FloatArray(n)
+            val deque = IntArray(max(bw, bh))
+            for (y in 0 until bh) {
+                val row = y * bw
+                var head = 0
+                var tail = 0
+                val primeEnd = min(bw - 1, rLarge)
+                for (i in 0..primeEnd) {
+                    val v = lumArr[row + i]
+                    while (tail > head && lumArr[row + deque[tail - 1]] <= v) tail--
+                    deque[tail++] = i
+                }
+                for (x in 0 until bw) {
+                    if (deque[head] < x - rLarge) head++
+                    if (x > 0) {
+                        val addIdx = x + rLarge
+                        if (addIdx < bw) {
+                            val v = lumArr[row + addIdx]
+                            while (tail > head && lumArr[row + deque[tail - 1]] <= v) tail--
+                            deque[tail++] = addIdx
+                        }
+                    }
+                    tmpLum[row + x] = lumArr[row + deque[head]]
+                }
+            }
+            for (x in 0 until bw) {
+                var head = 0
+                var tail = 0
+                val primeEnd = min(bh - 1, rLarge)
+                for (i in 0..primeEnd) {
+                    val v = tmpLum[i * bw + x]
+                    while (tail > head && tmpLum[deque[tail - 1] * bw + x] <= v) tail--
+                    deque[tail++] = i
+                }
+                for (y in 0 until bh) {
+                    if (deque[head] < y - rLarge) head++
+                    if (y > 0) {
+                        val addIdx = y + rLarge
+                        if (addIdx < bh) {
+                            val v = tmpLum[addIdx * bw + x]
+                            while (tail > head && tmpLum[deque[tail - 1] * bw + x] <= v) tail--
+                            deque[tail++] = addIdx
+                        }
+                    }
+                    dilLum[y * bw + x] = tmpLum[deque[head] * bw + x]
+                }
+            }
+
+            val bgBytes = ByteArray(n * 3)
+            for (i in 0 until n) {
+                val effLum = dilLum[i] * 0.55f + wbLum * 0.45f
+                val shade = (effLum / wbLum).coerceIn(0.62f, 1.05f)
+                val o = i * 3
+                bgBytes[o] = (wbB * shade).roundToInt().coerceIn(40, 255).toByte()
+                bgBytes[o + 1] = (wbG * shade).roundToInt().coerceIn(40, 255).toByte()
+                bgBytes[o + 2] = (wbR * shade).roundToInt().coerceIn(40, 255).toByte()
+            }
+
+            bgSmall.create(bh, bw, CvType.CV_8UC3)
+            bgSmall.put(0, 0, bgBytes)
+            val blurK = max(5, rLarge or 1)
+            Imgproc.GaussianBlur(bgSmall, bgBlur, Size(blurK.toDouble(), blurK.toDouble()), 0.0)
+            Imgproc.resize(bgBlur, bgFull, Size(w.toDouble(), h.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+
+            // Hue-preserving flat-field division avoids R clipping before G/B on bright pastels
+            val fullN = w * h * 3
+            val srcArr = ByteArray(fullN)
+            val bgArr = ByteArray(fullN)
+            srcBgr.get(0, 0, srcArr)
+            bgFull.get(0, 0, bgArr)
+            var idx = 0
+            while (idx < fullN) {
+                val sb = (srcArr[idx].toInt() and 0xFF).toFloat()
+                val sg = (srcArr[idx + 1].toInt() and 0xFF).toFloat()
+                val sr = (srcArr[idx + 2].toInt() and 0xFF).toFloat()
+                val bb = max(40f, (bgArr[idx].toInt() and 0xFF).toFloat())
+                val bgg = max(40f, (bgArr[idx + 1].toInt() and 0xFF).toFloat())
+                val br = max(40f, (bgArr[idx + 2].toInt() and 0xFF).toFloat())
+                var nr = sr * 255f / br
+                var ng = sg * 255f / bgg
+                var nb = sb * 255f / bb
+                val maxN = max(nr, max(ng, nb))
+                if (maxN > 255f) {
+                    val s = 255f / maxN
+                    nr *= s
+                    ng *= s
+                    nb *= s
+                }
+                srcArr[idx] = (sb + (nb - sb) * effWhiten).roundToInt().coerceIn(0, 255).toByte()
+                srcArr[idx + 1] = (sg + (ng - sg) * effWhiten).roundToInt().coerceIn(0, 255).toByte()
+                srcArr[idx + 2] = (sr + (nr - sr) * effWhiten).roundToInt().coerceIn(0, 255).toByte()
+                idx += 3
+            }
+            outMat.create(h, w, CvType.CV_8UC3)
+            outMat.put(0, 0, srcArr)
+            outMat.clone()
+        } finally {
+            small.release()
+            bgSmall.release()
+            bgBlur.release()
+            bgFull.release()
+            outMat.release()
         }
     }
 
@@ -1098,7 +1273,13 @@ object OpenCvEngine {
         }
     }
 
-    private fun applyInkOnlyClahe(srcBgr: Mat, clipLimit: Double, weight: Float): Mat {
+    private fun applyInkOnlyClahe(
+        srcBgr: Mat,
+        clipLimit: Double,
+        weight: Float,
+        maxL: Int = 228,
+        maxUpDelta: Int = 8
+    ): Mat {
         val lab = Mat()
         val channels = ArrayList<Mat>(3)
         val lClahe = Mat()
@@ -1118,14 +1299,14 @@ object OpenCvEngine {
             lOrig.get(0, 0, origArr)
             lClahe.get(0, 0, claheArr)
 
-            // Apply CLAHE ONLY into ink/midtones (L < 228) and cap upward shift so bold headings never lighten
+            // Apply CLAHE into ink/midtones only (L < maxL) and cap upward shift so highlights never wash out
             for (i in 0 until n) {
                 val lo = origArr[i].toInt() and 0xFF
-                if (lo >= 228) continue
+                if (lo >= maxL) continue
                 val lc = claheArr[i].toInt() and 0xFF
-                val ramp = ((228 - lo) / 48f).coerceIn(0f, 1f)
+                val ramp = ((maxL - lo) / 48f).coerceIn(0f, 1f)
                 val wEff = weight * ramp
-                val delta = (lc - lo).coerceAtMost(8)
+                val delta = (lc - lo).coerceAtMost(maxUpDelta)
                 val merged = (lo + delta * wEff).roundToInt().coerceIn(0, 255)
                 origArr[i] = merged.toByte()
             }
@@ -1138,6 +1319,68 @@ object OpenCvEngine {
             lClahe.release()
             lab.release()
             outBgr.release()
+        }
+    }
+
+    private fun applyCamScanProToneCurveInPlace(bgr: ByteArray, params: EnhanceParams) {
+        val brightnessShift = params.brightness.coerceIn(-0.5f, 0.5f) * 48f
+        val contrastFactor = (1f + params.contrast.coerceIn(-0.5f, 0.5f) * 1.10f).coerceIn(0.55f, 1.75f)
+        val inkDetail = params.inkDetail.coerceIn(0f, 1f)
+        val satScale = params.colorVibrance.coerceIn(0f, 1f) * 2.0f
+        val pivot = 132f
+
+        var i = 0
+        while (i < bgr.size) {
+            var b = (bgr[i].toInt() and 0xFF).toFloat()
+            var g = (bgr[i + 1].toInt() and 0xFF).toFloat()
+            var r = (bgr[i + 2].toInt() and 0xFF).toFloat()
+
+            r = (((r + brightnessShift) - pivot) * contrastFactor + pivot).coerceAtLeast(0f)
+            g = (((g + brightnessShift) - pivot) * contrastFactor + pivot).coerceAtLeast(0f)
+            b = (((b + brightnessShift) - pivot) * contrastFactor + pivot).coerceAtLeast(0f)
+            val maxC = max(r, max(g, b))
+            if (maxC > 255f) {
+                val s = 255f / maxC
+                r *= s
+                g *= s
+                b *= s
+            }
+
+            if (inkDetail > 0.01f) {
+                val lumN = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                if (lumN < 0.58f) {
+                    val effGamma = 1f + inkDetail * 0.42f
+                    val darkened = lumN.pow(effGamma)
+                    val ratio = if (lumN > 0.001f) darkened / lumN else 0f
+                    val blend = ((0.58f - lumN) / 0.18f).coerceIn(0f, 1f)
+                    val adj = 1f + (ratio - 1f) * blend
+                    r = (r * adj).coerceIn(0f, 255f)
+                    g = (g * adj).coerceIn(0f, 255f)
+                    b = (b * adj).coerceIn(0f, 255f)
+                }
+            }
+
+            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+            val chroma = max(r, max(g, b)) - min(r, min(g, b))
+            if (chroma > 8f && abs(satScale - 1f) > 0.01f) {
+                val ramp = ((chroma - 8f) / 14f).coerceIn(0f, 1f)
+                val effScale = 1f + (satScale - 1f) * ramp
+                r = (lum + (r - lum) * effScale).coerceAtLeast(0f)
+                g = (lum + (g - lum) * effScale).coerceAtLeast(0f)
+                b = (lum + (b - lum) * effScale).coerceAtLeast(0f)
+                val maxV = max(r, max(g, b))
+                if (maxV > 255f) {
+                    val s = 255f / maxV
+                    r *= s
+                    g *= s
+                    b *= s
+                }
+            }
+
+            bgr[i] = b.roundToInt().coerceIn(0, 255).toByte()
+            bgr[i + 1] = g.roundToInt().coerceIn(0, 255).toByte()
+            bgr[i + 2] = r.roundToInt().coerceIn(0, 255).toByte()
+            i += 3
         }
     }
 

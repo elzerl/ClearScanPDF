@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.clearscan.pdf.io.PdfIoManager
 import com.clearscan.pdf.state.ScannerController
 import com.clearscan.pdf.state.Screen
@@ -37,6 +40,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ClearScanTheme {
                 val state by controller.uiState.collectAsState()
+                var pendingMlKitTargetDocId by remember { mutableStateOf<String?>(null) }
 
                 val activeTargetDocId: String? = when (val s = state.screen) {
                     is Screen.DocumentDetail -> s.docId
@@ -63,31 +67,34 @@ class MainActivity : ComponentActivity() {
                 val mlKitLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartIntentSenderForResult()
                 ) { result ->
+                    val target = pendingMlKitTargetDocId
+                    pendingMlKitTargetDocId = null
                     if (result.resultCode == Activity.RESULT_OK) {
                         val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
                         val uris = scanResult?.pages?.mapNotNull { it.imageUri }.orEmpty()
                         if (uris.isNotEmpty()) {
-                            controller.importMlKitPages(uris, targetDocId = activeTargetDocId)
+                            controller.importMlKitPages(uris, targetDocId = target)
                         }
                     }
                 }
 
-                fun launchMlKitScanner() {
+                fun launchMlKitScanner(targetDocId: String? = activeTargetDocId) {
+                    pendingMlKitTargetDocId = targetDocId
                     val options = GmsDocumentScannerOptions.Builder()
                         .setGalleryImportAllowed(true)
                         .setPageLimit(20)
                         .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE)
                         .build()
                     val scanner = GmsDocumentScanning.getClient(options)
                     scanner.getStartScanIntent(this@MainActivity)
                         .addOnSuccessListener { intentSender ->
                             mlKitLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
                         }
-                        .addOnFailureListener { err ->
-                            controller.showToast(
-                                "Scanner AI ML Kit belum tersedia: ${err.message ?: "periksa Google Play Services"}"
-                            )
+                        .addOnFailureListener {
+                            pendingMlKitTargetDocId = null
+                            controller.showToast("AI Scan Lokal belum tersedia — membuka Kamera HD")
+                            controller.openCamera(targetDocId = targetDocId)
                         }
                 }
 
@@ -112,12 +119,17 @@ class MainActivity : ComponentActivity() {
                             onSearchQueryChange = { controller.setSearchQuery(it) },
                             onToggleEngine = { controller.toggleEngineMode() },
                             onOpenCamera = { controller.openCamera(targetDocId = null) },
-                            onLaunchMlKit = { launchMlKitScanner() },
+                            onLaunchMlKit = { launchMlKitScanner(targetDocId = null) },
                             onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                             onImportGallery = { galleryPicker.launch("image/*") },
-                            onCreateDocument = { title, openCam -> controller.createDocument(title, openCam) },
+                            onCreateDocument = { title, scanAfter ->
+                                val id = controller.createDocument(title, openCameraAfter = false)
+                                if (scanAfter) {
+                                    launchMlKitScanner(targetDocId = id)
+                                }
+                            },
                             onOpenDocument = { controller.openDocument(it) },
-                            onScanIntoDocument = { controller.openCamera(targetDocId = it) },
+                            onScanIntoDocument = { docId -> launchMlKitScanner(targetDocId = docId) },
                             onRenameDocument = { id, title -> controller.renameDocument(id, title) },
                             onDeleteDocument = { controller.deleteDocument(it) },
                             onExportDocument = { controller.openExportDialog(it) },
@@ -143,7 +155,7 @@ class MainActivity : ComponentActivity() {
                                 onToggleEngine = { controller.toggleEngineMode() },
                                 onRenameDocument = { controller.renameDocument(doc.id, it) },
                                 onOpenCamera = { controller.openCamera(targetDocId = doc.id) },
-                                onLaunchMlKit = { launchMlKitScanner() },
+                                onLaunchMlKit = { launchMlKitScanner(targetDocId = doc.id) },
                                 onImportGallery = { galleryPicker.launch("image/*") },
                                 onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                                 onAutoDeskewAll = { controller.autoDeskewAllPages(doc.id) },
@@ -168,7 +180,7 @@ class MainActivity : ComponentActivity() {
                                     file, liveQuad, singlePageMode, targetDocId = screen.targetDocId
                                 )
                             },
-                            onLaunchMlKit = { launchMlKitScanner() },
+                            onLaunchMlKit = { launchMlKitScanner(targetDocId = screen.targetDocId) },
                             onPickGallery = { galleryPicker.launch("image/*") },
                             onDone = {
                                 if (targetDoc != null) {
@@ -234,6 +246,7 @@ class MainActivity : ComponentActivity() {
                                 onUndoEraseStroke = { controller.undoEraseStroke() },
                                 onClearEraseStrokes = { controller.clearEraseStrokes() },
                                 onUpdateCropDraft = { controller.updateCropDraft(it) },
+                                onSnapMagnetCrop = { controller.snapCropDraftWithMagnet() },
                                 onAutoDetectCrop = { controller.autoDetectCropDraft() },
                                 onSetFullCrop = { controller.setFullCropDraft() },
                                 onApplyCrop = { controller.applyCropDraft() }

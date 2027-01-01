@@ -343,6 +343,118 @@ class MagicColorProcessorTest {
     }
 
     @Test
+    fun camScanProPreservesPastelsMidtonesAndVividColorsWithoutBleaching() {
+        val w = 400
+        val h = 500
+        val pixels = IntArray(w * h) { rgb(232, 230, 224) }
+
+        // Pastel sky background patch
+        for (y in 20 until 150) {
+            for (x in 20 until 380) {
+                pixels[y * w + x] = rgb(188, 212, 232)
+            }
+        }
+        // Pastel pink dress illustration block
+        for (y in 180 until 320) {
+            for (x in 80 until 210) {
+                pixels[y * w + x] = rgb(235, 192, 206)
+            }
+        }
+        // Vivid green foliage block
+        for (y in 180 until 320) {
+            for (x in 230 until 360) {
+                pixels[y * w + x] = rgb(92, 152, 96)
+            }
+        }
+        // Dark line-art outlines
+        for (y in 360 until 450) {
+            for (x in 60 until 340 step 18) {
+                pixels[y * w + x] = rgb(44, 42, 40)
+                pixels[y * w + x + 1] = rgb(44, 42, 40)
+            }
+        }
+
+        val src = ImageBuffer(w, h, pixels)
+        val out = MagicColorProcessor.enhance(src, FilterPreset.CAMSCAN_PRO.defaultParams())
+
+        // Pastel pink should keep its pink hue (R > G and R > B) and NOT bleach to flat 255 white
+        val (pr, pg, pb) = sampleAvgRgb(out, 145, 250)
+        assertTrue("Pastel pink should stay pinkish: ($pr, $pg, $pb)", pr > pg + 18f && pr > pb + 8f)
+        assertTrue("Pastel pink should not clip to flat white: ($pr, $pg, $pb)", pg < 238f)
+
+        // Pastel sky should keep blue tint
+        val (sr, _, sb) = sampleAvgRgb(out, 200, 80)
+        assertTrue("Pastel sky should keep blue tint: ($sr, $sb)", sb > sr + 18f)
+
+        // Zero bleaching inside pastel illustration blocks (sky + pink dress)
+        var pastelPixels = 0
+        var bleachedPastel = 0
+        for (y in 20 until 150) {
+            for (x in 20 until 380) {
+                val px = out.pixels[y * w + x]
+                pastelPixels++
+                if (((px ushr 16) and 0xFF) >= 250 && ((px ushr 8) and 0xFF) >= 250 && (px and 0xFF) >= 250) bleachedPastel++
+            }
+        }
+        for (y in 180 until 320) {
+            for (x in 80 until 210) {
+                val px = out.pixels[y * w + x]
+                pastelPixels++
+                if (((px ushr 16) and 0xFF) >= 250 && ((px ushr 8) and 0xFF) >= 250 && (px and 0xFF) >= 250) bleachedPastel++
+            }
+        }
+        val bleachedFrac = bleachedPastel.toFloat() / pastelPixels.toFloat()
+        assertTrue("CAMSCAN_PRO should not bleach pastel blocks (bleached=${bleachedFrac * 100}%)", bleachedFrac < 0.01f)
+
+        // Neutral paper border should lift cleanly to bright white (>= 242)
+        val (br, bg, bb) = sampleAvgRgb(out, 10, 10)
+        assertTrue("Paper border should lift to bright white: ($br, $bg, $bb)", br >= 242f && bg >= 242f && bb >= 242f)
+
+        // Dark outlines should stay deep dark (<60)
+        val darkLum = ImageOps.luminance(out.pixels[400 * w + 60])
+        assertTrue("Dark outline should be crisp dark (<60), got $darkLum", darkLum < 60f)
+    }
+
+    @Test
+    fun chooseRecommendedPresetDistinguishesColorfulYellowAndWhiteDocs() {
+        // 1. Colorful illustrated card -> CAMSCAN_PRO
+        val w = 240
+        val h = 320
+        val colorful = IntArray(w * h) { rgb(242, 240, 236) }
+        for (y in 40 until 200) {
+            for (x in 40 until 200) {
+                colorful[y * w + x] = rgb(210, 120, 165)
+            }
+        }
+        assertEquals(FilterPreset.CAMSCAN_PRO, MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, colorful)))
+
+        // 2. Aged yellowed document -> MAGIC_COLOR
+        val yellowDoc = buildShadowedYellowDocument()
+        val yellowOnly = IntArray(300 * 400) { rgb(235, 212, 152) }
+        for (y in 60 until 320 step 24) {
+            for (x in 30 until 270) yellowOnly[y * 300 + x] = rgb(40, 36, 30)
+        }
+        assertEquals(FilterPreset.MAGIC_COLOR, MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(300, 400, yellowOnly)))
+        // Yellowed paper with ~20% neutral dark ink/shadow should still route to MAGIC_COLOR
+        val yellowWithDarkInk = IntArray(300 * 400) { rgb(232, 206, 146) }
+        for (y in 0 until 80) {
+            for (x in 0 until 300) yellowWithDarkInk[y * 300 + x] = rgb(36, 34, 30)
+        }
+        assertEquals(FilterPreset.MAGIC_COLOR, MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(300, 400, yellowWithDarkInk)))
+        // Even with small blue/red patches (<8%), check yellow doc stays CAMSCAN_PRO/MAGIC_COLOR cleanly
+        val yellowPreset = MagicColorProcessor.chooseRecommendedPreset(yellowDoc)
+        assertTrue("Expected MAGIC_COLOR or CAMSCAN_PRO on yellow doc with patches, got $yellowPreset",
+            yellowPreset == FilterPreset.MAGIC_COLOR || yellowPreset == FilterPreset.CAMSCAN_PRO)
+
+        // 3. Clean neutral white text page -> AI_CLARITY
+        val whiteDoc = IntArray(300 * 400) { rgb(248, 248, 248) }
+        for (y in 60 until 320 step 24) {
+            for (x in 30 until 270) whiteDoc[y * 300 + x] = rgb(30, 30, 30)
+        }
+        assertEquals(FilterPreset.AI_CLARITY, MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(300, 400, whiteDoc)))
+    }
+
+    @Test
     fun openCvEngineFallsBackSafelyOnJvm() {
         // Must never throw UnsatisfiedLinkError on JVM unit test runner
         val ready = OpenCvEngine.ensureInitialized()

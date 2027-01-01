@@ -255,8 +255,25 @@ object ProcessingEngine {
     }
 
     /**
+     * Classifies page content to automatically choose the best preset:
+     * CAMSCAN_PRO (colorful/illustrated), MAGIC_COLOR (yellowed paper), or AI_CLARITY (white text).
+     */
+    fun chooseRecommendedPreset(bitmap: Bitmap): FilterPreset {
+        val scale = if (max(bitmap.width, bitmap.height) > 200) {
+            200f / max(bitmap.width, bitmap.height).toFloat()
+        } else 1f
+        val sw = max(1, (bitmap.width * scale).roundToInt())
+        val sh = max(1, (bitmap.height * scale).roundToInt())
+        val small = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, sw, sh, true) else bitmap
+        return try {
+            MagicColorProcessor.chooseRecommendedPreset(small.toImageBuffer())
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+    }
+
+    /**
      * Checks 85th-percentile R-B on a downsampled copy to detect aged yellow paper cast.
-     * Used on ML Kit AI imports to automatically pick MAGIC_COLOR vs AI_CLARITY.
      */
     fun hasYellowPaperCast(bitmap: Bitmap): Boolean {
         val scale = if (max(bitmap.width, bitmap.height) > 200) {

@@ -1,14 +1,22 @@
 package com.clearscan.pdf.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,6 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -44,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.PaperCornerSnapper
 import com.clearscan.pdf.engine.PointF2D
+import com.clearscan.pdf.engine.ProcessingEngine
 import com.clearscan.pdf.io.AndroidBitmapAdapter.toImageBuffer
 import com.clearscan.pdf.ui.theme.EmeraldAccent
 import com.clearscan.pdf.ui.theme.TealPrimary
@@ -57,7 +67,8 @@ import kotlin.math.roundToInt
 /**
  * Reusable CamScanner-style 8-handle perspective crop overlay with:
  * - Live 2.5x circular magnifier loupe that auto-dodges the user's finger
- * - Optional magnetic auto-snap to detected paper corners, Harris peaks, and edge ridges
+ * - Optional magnetic auto-snap to detected paper corners, Harris peaks, edge ridges & 90° alignment
+ * - Optional floating Magnet ON/OFF toggle pill directly on the editing preview
  *
  * Handles:
  *  - 0..3: 4 corner circles (TL, TR, BR, BL)
@@ -69,7 +80,8 @@ fun CropOverlayCanvas(
     quad: CropQuad,
     onQuadChange: (CropQuad) -> Unit,
     modifier: Modifier = Modifier,
-    magneticSnapEnabled: Boolean = true
+    magneticSnapEnabled: Boolean = true,
+    onToggleMagneticSnap: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -87,7 +99,11 @@ fun CropOverlayCanvas(
 
     val snapper by produceState<PaperCornerSnapper?>(initialValue = null, key1 = bitmap) {
         value = withContext(Dispatchers.Default) {
-            runCatching { PaperCornerSnapper.build(bitmap.toImageBuffer()) }.getOrNull()
+            runCatching {
+                val det = ProcessingEngine.detectDocumentQuad(bitmap)
+                val ext = if (!det.isFull()) det.asList() else emptyList()
+                PaperCornerSnapper.build(bitmap.toImageBuffer(), externalCorners = ext)
+            }.getOrNull()
         }
     }
     val currentSnapper by rememberUpdatedState(snapper)
@@ -201,7 +217,7 @@ fun CropOverlayCanvas(
                                     val updatedRaw = CropQuad(rawPts[0], rawPts[1], rawPts[2], rawPts[3])
                                     rawDragQuad = updatedRaw
 
-                                    val snapRes = activeSnapper?.snapCorner(rawPt)
+                                    val snapRes = activeSnapper?.snapCornerInQuad(updatedRaw, idx)
                                     val finalPt = snapRes?.point ?: rawPt
                                     isSnapped = snapRes?.snapped == true
                                     snapLabel = if (isSnapped) snapRes!!.label else ""
@@ -405,6 +421,59 @@ fun CropOverlayCanvas(
                         center = loupeCenter,
                         style = Stroke(width = if (isSnapped) 5.5f else 4.5f)
                     )
+                }
+
+                // Visual magnetic anchor targets while actively dragging
+                val targets = currentSnapper?.magneticTargets.orEmpty()
+                if (activeHandle in 0..7 && currentSnapEnabled && targets.isNotEmpty()) {
+                    for (mt in targets) {
+                        val mc = Offset(offsetX + mt.x * imgW, offsetY + mt.y * imgH)
+                        drawCircle(
+                            color = snapGold.copy(alpha = 0.25f),
+                            radius = 12.dp.toPx(),
+                            center = mc
+                        )
+                        drawCircle(
+                            color = snapGold.copy(alpha = 0.85f),
+                            radius = 6.dp.toPx(),
+                            center = mc,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                }
+            }
+
+            if (onToggleMagneticSnap != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (magneticSnapEnabled) Color(0xE678350F) else Color(0xCC0F172A),
+                    border = BorderStroke(
+                        1.dp,
+                        if (magneticSnapEnabled) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToggleMagneticSnap)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (magneticSnapEnabled) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (magneticSnapEnabled) "Magnet ON" else "Magnet OFF",
+                            color = if (magneticSnapEnabled) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
                 }
             }
 

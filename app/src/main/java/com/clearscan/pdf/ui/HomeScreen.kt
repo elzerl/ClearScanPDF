@@ -306,7 +306,7 @@ fun HomeScreen(
                                     desc = if (q.isNotEmpty()) {
                                         "Tidak ada dokumen scan yang cocok dengan \"$q\"."
                                     } else {
-                                        "Ketuk \"Scan Kamera HD\" atau \"+ Dokumen Baru\" untuk mulai memisahkan berkas berdasarkan nama file dan jumlah lembar."
+                                        "Ketuk \"Scan AI Lokal\" atau \"+ Dokumen Baru\" untuk mulai memisahkan berkas berdasarkan nama file dan jumlah lembar."
                                     },
                                     primaryLabel = if (q.isNotEmpty()) "Reset Pencarian" else "+ Dokumen Baru",
                                     onPrimary = {
@@ -674,7 +674,7 @@ private fun HeroActionCard(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Button(
-                onClick = onOpenCamera,
+                onClick = onLaunchMlKit,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp),
@@ -684,10 +684,10 @@ private fun HeroActionCard(
                     contentColor = Color.White
                 )
             ) {
-                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(21.dp))
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(21.dp))
                 Spacer(Modifier.width(9.dp))
                 Text(
-                    text = "Scan Kamera HD",
+                    text = "Scan AI Lokal",
                     style = MaterialTheme.typography.titleMedium.copy(color = Color.White)
                 )
             }
@@ -697,7 +697,7 @@ private fun HeroActionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
-                    onClick = onLaunchMlKit,
+                    onClick = onOpenCamera,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
@@ -708,9 +708,9 @@ private fun HeroActionCard(
                         contentColor = TealOnContainer
                     )
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("AI Lokal", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text("Kamera HD", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 OutlinedButton(

@@ -152,6 +152,7 @@ fun EditorScreen(
     onUndoEraseStroke: () -> Unit,
     onClearEraseStrokes: () -> Unit,
     onUpdateCropDraft: (CropQuad) -> Unit,
+    onSnapMagnetCrop: () -> Unit,
     onAutoDetectCrop: () -> Unit,
     onSetFullCrop: () -> Unit,
     onApplyCrop: () -> Unit
@@ -276,12 +277,14 @@ fun EditorScreen(
                         anim = preview.deskewAnim,
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (preview.activeTab == EditorTab.CROP && preview.rawRotatedBitmap != null) {
+                } else if (preview.activeTab == EditorTab.CROP && (preview.rawRotatedBitmap != null || preview.originalBitmap != null)) {
+                    val cropBitmap = preview.rawRotatedBitmap ?: preview.originalBitmap!!
                     CropOverlayCanvas(
-                        bitmap = preview.rawRotatedBitmap,
+                        bitmap = cropBitmap,
                         quad = preview.cropDraft,
                         onQuadChange = onUpdateCropDraft,
                         magneticSnapEnabled = magneticSnap,
+                        onToggleMagneticSnap = { magneticSnap = !magneticSnap },
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(16.dp)
@@ -599,6 +602,7 @@ fun EditorScreen(
                                     EditorTab.CROP -> CropPanel(
                                         magneticSnap = magneticSnap,
                                         onToggleMagneticSnap = { magneticSnap = !magneticSnap },
+                                        onSnapMagnet = onSnapMagnetCrop,
                                         onAutoDetect = onAutoDetectCrop,
                                         onFullCrop = onSetFullCrop,
                                         onApplyCrop = onApplyCrop
@@ -850,6 +854,7 @@ private fun FilterTemplateCard(
 ) {
     val (bg, line, accent) = when (preset) {
         FilterPreset.ORIGINAL -> Triple(Color(0xFFEDE4CE), Color(0xFF78716C), Color(0xFF3B82F6))
+        FilterPreset.CAMSCAN_PRO -> Triple(Color(0xFFFDF2F8), Color(0xFF0F172A), Color(0xFFEC4899))
         FilterPreset.AI_CLARITY -> Triple(Color(0xFFFFFFFF), Color(0xFF0F172A), Color(0xFF0D9488))
         FilterPreset.MAGIC_COLOR -> Triple(Color(0xFFFEFEFE), Color(0xFF1E293B), Color(0xFF2563EB))
         FilterPreset.SHARPEN -> Triple(Color(0xFFFFFFFF), Color(0xFF020617), Color(0xFF059669))
@@ -1396,6 +1401,7 @@ private fun BrushSizeChip(
 private fun CropPanel(
     magneticSnap: Boolean,
     onToggleMagneticSnap: () -> Unit,
+    onSnapMagnet: () -> Unit,
     onAutoDetect: () -> Unit,
     onFullCrop: () -> Unit,
     onApplyCrop: () -> Unit
@@ -1445,30 +1451,46 @@ private fun CropPanel(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            FilledTonalButton(
+                onClick = onSnapMagnet,
+                modifier = Modifier.weight(1.15f),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = Color(0xFFFEF3C7),
+                    contentColor = Color(0xFF92400E)
+                )
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Kunci Magnet", maxLines = 1, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold))
+            }
             FilledTonalButton(
                 onClick = onAutoDetect,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = TealContainer,
                     contentColor = TealOnContainer
                 )
             ) {
-                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Deteksi Otomatis", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Deteksi", maxLines = 1, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold))
             }
             OutlinedButton(
                 onClick = onFullCrop,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(0.85f),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                 border = BorderStroke(1.dp, SlateBorder)
             ) {
-                Icon(Icons.Rounded.CropFree, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Penuh", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Rounded.CropFree, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Penuh", maxLines = 1, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold))
             }
         }
         Button(
