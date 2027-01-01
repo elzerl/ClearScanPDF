@@ -20,8 +20,22 @@ object ProcessingEngine {
 
     fun isOpenCvAvailable(): Boolean = OpenCvEngine.ensureInitialized()
 
-    fun detectDocumentQuad(bitmap: Bitmap, mode: EngineMode = EngineMode.OPENCV_AI_HD): CropQuad {
+    fun initNeuralDetector(context: android.content.Context): Boolean =
+        OpenCvEngine.initNeuralDetector(context)
+
+    fun isNeuralDetectorReady(): Boolean = OpenCvEngine.isNeuralDetectorReady()
+
+    fun detectDocumentQuad(
+        bitmap: Bitmap,
+        mode: EngineMode = EngineMode.OPENCV_AI_HD,
+        isLivePreview: Boolean = false
+    ): CropQuad {
         if (mode == EngineMode.OPENCV_AI_HD && OpenCvEngine.ensureInitialized()) {
+            if (OpenCvEngine.isNeuralDetectorReady()) {
+                val neural = OpenCvEngine.detectDocumentQuadNeural(bitmap, allowPaddedRetry = true)
+                if (neural != null) return neural.quad
+                if (isLivePreview) return CropQuad.FULL
+            }
             val cvQuad = OpenCvEngine.detectDocumentQuad(bitmap)
             if (cvQuad != null) return cvQuad
         }

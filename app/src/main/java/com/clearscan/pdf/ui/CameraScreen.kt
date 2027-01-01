@@ -70,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +103,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -117,6 +119,7 @@ private enum class CameraFlashState(val label: String) {
 fun CameraScreen(
     pages: List<ScannedPage>,
     engineMode: EngineMode,
+    neuralDetectorReady: Boolean = false,
     targetDocumentTitle: String? = null,
     processingActive: Boolean = false,
     onCapture: (file: File, liveQuad: CropQuad?, autoProcessMode: Boolean) -> Unit,
@@ -195,6 +198,8 @@ fun CameraScreen(
         }
     }
 
+    val processingActiveState by rememberUpdatedState(processingActive)
+
     if (hasPermission) {
         DisposableEffect(lifecycleOwner, engineMode) {
             val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -202,6 +207,7 @@ fun CameraScreen(
             var boundProvider: ProcessCameraProvider? = null
             var lastAnalyzeMs = 0L
             var smoothedQuad: CropQuad? = null
+            var missCount = 0
 
             providerFuture.addListener({
                 runCatching {
@@ -243,6 +249,7 @@ fun CameraScreen(
 
                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         try {
+                            if (processingActiveState) return@setAnalyzer
                             val now = System.currentTimeMillis()
                             if (now - lastAnalyzeMs < 130L) return@setAnalyzer
                             lastAnalyzeMs = now
@@ -273,14 +280,37 @@ fun CameraScreen(
                             } else upright
 
                             val aspect = small.width.toFloat() / small.height.toFloat()
-                            val detected = ProcessingEngine.detectDocumentQuad(small, engineMode)
+                            val detected = ProcessingEngine.detectDocumentQuad(
+                                small, engineMode, isLivePreview = true
+                            )
                             small.recycle()
 
                             val nextSmooth = if (detected.isFull()) {
-                                null
+                                missCount++
+                                if (missCount >= 3) null else smoothedQuad
                             } else {
+                                missCount = 0
                                 val prev = smoothedQuad
-                                if (prev == null) detected else lerpQuad(prev, detected, 0.35f)
+                                if (prev == null) {
+                                    detected
+                                } else {
+                                    val delta = maxOf(
+                                        abs(prev.topLeft.x - detected.topLeft.x),
+                                        abs(prev.topLeft.y - detected.topLeft.y),
+                                        abs(prev.topRight.x - detected.topRight.x),
+                                        abs(prev.topRight.y - detected.topRight.y),
+                                        abs(prev.bottomRight.x - detected.bottomRight.x),
+                                        abs(prev.bottomRight.y - detected.bottomRight.y),
+                                        abs(prev.bottomLeft.x - detected.bottomLeft.x),
+                                        abs(prev.bottomLeft.y - detected.bottomLeft.y)
+                                    )
+                                    val alpha = when {
+                                        delta > 0.08f -> 0.62f
+                                        delta > 0.025f -> 0.40f
+                                        else -> 0.22f
+                                    }
+                                    lerpQuad(prev, detected, alpha)
+                                }
                             }
                             smoothedQuad = nextSmooth
 
@@ -593,7 +623,12 @@ fun CameraScreen(
                             Text(
                                 text = when {
                                     processingActive -> "Memproses halaman sebelumnya..."
-                                    liveQuad != null && autoProcessMode -> "Kertas terdeteksi • Ketuk rana (Auto Proses)"
+                                    liveQuad != null && autoProcessMode && neuralDetectorReady && engineMode == EngineMode.OPENCV_AI_HD ->
+                                        "AI Deteksi Kertas • Ketuk rana (Auto Proses)"
+                                    liveQuad != null && autoProcessMode ->
+                                        "Kertas terdeteksi • Ketuk rana (Auto Proses)"
+                                    liveQuad != null && neuralDetectorReady && engineMode == EngineMode.OPENCV_AI_HD ->
+                                        "AI Deteksi Kertas • Ketuk rana"
                                     liveQuad != null -> "Kertas terdeteksi • Ketuk rana"
                                     else -> "Arahkan ke dokumen penuh"
                                 },

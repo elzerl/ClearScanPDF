@@ -1,5 +1,6 @@
 package com.clearscan.pdf.engine
 
+import android.content.Context
 import android.graphics.Bitmap
 import org.opencv.android.OpenCVLoader
 import org.opencv.android.Utils
@@ -12,7 +13,10 @@ import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
 import org.opencv.core.Scalar
 import org.opencv.core.Size
+import org.opencv.dnn.Dnn
+import org.opencv.dnn.Net
 import org.opencv.imgproc.Imgproc
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.acos
@@ -36,6 +40,13 @@ object OpenCvEngine {
     // 0 = uninitialized, 1 = ready, -1 = failed
     private val initState = AtomicInteger(0)
 
+    private const val DOC_ALIGNER_ASSET = "models/docaligner_lcnet100_fp16.onnx"
+    private const val DOC_ALIGNER_FILENAME = "docaligner_lcnet100_fp16_v1.onnx"
+    private val neuralLock = Any()
+
+    @Volatile
+    private var docAlignerNet: Net? = null
+
     fun ensureInitialized(): Boolean {
         val cur = initState.get()
         if (cur != 0) return cur == 1
@@ -49,6 +60,144 @@ object OpenCvEngine {
             }
             initState.set(if (ok) 1 else -1)
             ok
+        }
+    }
+
+    fun isNeuralDetectorReady(): Boolean = docAlignerNet != null
+
+    /**
+     * Copies the bundled DocAligner PP-LCNet100 FP16 ONNX model from APK assets
+     * into app-private storage (atomically via `.tmp`) and loads it into OpenCV 4.10.0 DNN.
+     * Fully offline and thread-safe.
+     */
+    fun initNeuralDetector(context: Context): Boolean {
+        if (docAlignerNet != null) return true
+        if (!ensureInitialized()) return false
+        return synchronized(neuralLock) {
+            if (docAlignerNet != null) return@synchronized true
+            try {
+                val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
+                val modelFile = File(modelsDir, DOC_ALIGNER_FILENAME)
+                if (!modelFile.exists() || modelFile.length() < 1_000_000L) {
+                    val tmpFile = File(modelsDir, "$DOC_ALIGNER_FILENAME.tmp")
+                    context.assets.open(DOC_ALIGNER_ASSET).use { input ->
+                        tmpFile.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                        }
+                    }
+                    if (modelFile.exists()) modelFile.delete()
+                    if (!tmpFile.renameTo(modelFile)) {
+                        tmpFile.copyTo(modelFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                }
+                val net = Dnn.readNetFromONNX(modelFile.absolutePath)
+                if (net.empty()) {
+                    false
+                } else {
+                    net.setPreferableBackend(Dnn.DNN_BACKEND_OPENCV)
+                    net.setPreferableTarget(Dnn.DNN_TARGET_CPU)
+                    docAlignerNet = net
+                    true
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Runs the on-device neural 4-corner heatmap detector (BGR order, 256x256 input).
+     * When the primary pass misses an edge-hugging sheet, retries once with 12%
+     * dark-gray border padding so corners touching the frame border stay visible.
+     */
+    fun detectDocumentQuadNeural(
+        bitmap: Bitmap,
+        allowPaddedRetry: Boolean = true
+    ): NeuralQuadResult? {
+        val net = docAlignerNet ?: return null
+        if (!ensureInitialized()) return null
+
+        val srcRgba = Mat()
+        val srcBgr = Mat()
+        return try {
+            Utils.bitmapToMat(bitmap, srcRgba)
+            Imgproc.cvtColor(srcRgba, srcBgr, Imgproc.COLOR_RGBA2BGR)
+            if (srcBgr.cols() < 32 || srcBgr.rows() < 32) return null
+
+            val pass1 = runNeuralPass(net, srcBgr, padFrac = 0f)
+            if (pass1 != null) return pass1
+
+            if (allowPaddedRetry) {
+                runNeuralPass(net, srcBgr, padFrac = 0.12f)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            srcBgr.release()
+            srcRgba.release()
+        }
+    }
+
+    private fun runNeuralPass(net: Net, srcBgr: Mat, padFrac: Float): NeuralQuadResult? {
+        val padded = if (padFrac > 0f) Mat() else null
+        var blob: Mat? = null
+        var out: Mat? = null
+        var flat: Mat? = null
+        return try {
+            val px = if (padFrac > 0f) (srcBgr.cols() * padFrac).roundToInt().coerceAtLeast(1) else 0
+            val py = if (padFrac > 0f) (srcBgr.rows() * padFrac).roundToInt().coerceAtLeast(1) else 0
+            val inputMat = if (padded != null) {
+                Core.copyMakeBorder(
+                    srcBgr, padded, py, py, px, px,
+                    Core.BORDER_CONSTANT, Scalar(48.0, 48.0, 48.0)
+                )
+                padded
+            } else {
+                srcBgr
+            }
+
+            // CRITICAL: swapRB MUST be false — DocAligner LCNet100 expects BGR order in [0..1]
+            blob = Dnn.blobFromImage(
+                inputMat,
+                1.0 / 255.0,
+                Size(256.0, 256.0),
+                Scalar(0.0, 0.0, 0.0),
+                false,
+                false,
+                CvType.CV_32F
+            )
+
+            out = synchronized(neuralLock) {
+                net.setInput(blob, "img")
+                net.forward("heatmap")
+            }
+
+            if (out.dims() != 4 || out.size(1) < 4) return null
+            val channels = out.size(1)
+            val hmH = out.size(2)
+            val hmW = out.size(3)
+            if (hmW < 8 || hmH < 8) return null
+
+            flat = out.reshape(1, channels)
+            val data = FloatArray(channels * hmH * hmW)
+            flat.get(0, 0, data)
+
+            NeuralHeatmapDecoder.decode(
+                heatmaps = data,
+                hmW = hmW,
+                hmH = hmH,
+                padFracX = px.toFloat() / srcBgr.cols().toFloat(),
+                padFracY = py.toFloat() / srcBgr.rows().toFloat(),
+                minPeakThreshold = 0.25f
+            )
+        } finally {
+            flat?.release()
+            out?.release()
+            blob?.release()
+            padded?.release()
         }
     }
 
@@ -156,6 +305,7 @@ object OpenCvEngine {
             }
 
             val thresholds = listOf(
+                max(16.0, p80Center * 1.35 + 6.0),
                 max(20.0, p80Center * 1.9 + 10.0),
                 otsuT.coerceIn(18.0, 130.0),
                 max(32.0, p80Center * 2.6 + 20.0)

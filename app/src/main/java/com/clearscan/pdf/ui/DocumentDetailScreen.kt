@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -98,6 +99,7 @@ fun DocumentDetailScreen(
     onBack: () -> Unit,
     onToggleEngine: () -> Unit,
     onRenameDocument: (String) -> Unit,
+    onExportPdf: () -> Unit,
     onOpenCamera: () -> Unit,
     onLaunchMlKit: () -> Unit,
     onImportGallery: () -> Unit,
@@ -167,20 +169,33 @@ fun DocumentDetailScreen(
                         }
                     },
                     actions = {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color.White.copy(alpha = 0.18f),
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = onToggleEngine)
-                        ) {
-                            Text(
-                                text = if (engineMode == EngineMode.OPENCV_AI_HD) "OpenCV HD" else "Klasik",
+                        if (document.pages.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onExportPdf)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureAsPdf,
+                                        contentDescription = null,
+                                        tint = TealPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Ekspor PDF",
+                                        color = TealPrimary,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
                         }
                     }
                 )
@@ -232,6 +247,11 @@ fun DocumentDetailScreen(
                         ) {
                             BatchActionChip(Icons.Rounded.Straighten, "Rata Cetak Semua", onAutoDeskewAll)
                             BatchActionChip(Icons.Rounded.AutoFixHigh, "Magic Color Semua", onMagicColorAll)
+                            BatchActionChip(
+                                Icons.Rounded.Tune,
+                                if (engineMode == EngineMode.OPENCV_AI_HD) "OpenCV HD" else "Klasik",
+                                onToggleEngine
+                            )
                         }
                     }
 
@@ -374,9 +394,9 @@ private fun QuickAddChip(
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(icon, contentDescription = null, tint = if (primary) Color.White else TealDark, modifier = Modifier.size(16.dp))
             Text(

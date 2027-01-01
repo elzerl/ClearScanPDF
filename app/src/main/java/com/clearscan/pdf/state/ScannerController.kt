@@ -81,6 +81,12 @@ class ScannerController(private val appContext: Context) {
             }
             _uiState.update { it.copy(documents = docs, exportedPdfs = pdfs) }
         }
+        if (cvOk) {
+            scope.launch(Dispatchers.IO) {
+                val neuralReady = ProcessingEngine.initNeuralDetector(appContext)
+                _uiState.update { it.copy(neuralDetectorReady = neuralReady) }
+            }
+        }
     }
 
     private fun persistDocuments() {
@@ -540,7 +546,7 @@ class ScannerController(private val appContext: Context) {
                                     documentAspect = DocumentAspect.AUTO_DOCUMENT
                                 )
                             }
-                            if (prevCropped != null && prevCropped !== cropped && prevCropped !== workBmp && !prevCropped.isRecycled) {
+                            if (prevCropped !== cropped && prevCropped !== workBmp && !prevCropped.isRecycled) {
                                 prevCropped.recycle()
                             }
                             textRes = withContext(Dispatchers.Default) {
@@ -929,7 +935,7 @@ class ScannerController(private val appContext: Context) {
                                     documentAspect = DocumentAspect.AUTO_DOCUMENT
                                 )
                             }
-                            if (prevCropped != null && prevCropped !== cropped && prevCropped !== workBmp && !prevCropped.isRecycled) {
+                            if (prevCropped !== cropped && prevCropped !== workBmp && !prevCropped.isRecycled) {
                                 prevCropped.recycle()
                             }
                             textRes = withContext(Dispatchers.Default) {

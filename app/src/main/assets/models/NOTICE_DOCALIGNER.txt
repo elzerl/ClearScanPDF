@@ -1,0 +1,16 @@
+DocAligner PP-LCNet100 BiFPN Heatmap Model (FP16, OpenCV 4.10.0 DNN)
+=====================================================================
+
+Source Repository : https://github.com/DocsaidLab/DocAligner
+Upstream Asset    : lcnet100_h_e_bifpn_256_fp32.onnx (Release 1.1.1)
+Upstream Author   : Ze Yuan / DocsaidLab
+License           : Apache License 2.0
+Weights Note      : Upstream author explicitly granted unrestricted use,
+                    conversion, quantization, and redistribution of the
+                    released checkpoints (DocsaidLab/DocAligner#11).
+
+Local Modifications for ClearScan PDF v2.8:
+1. Constant-folded BiFPN scalar weight subgraphs (Relu -> ReduceSum -> Add -> Div).
+2. Rewrote BiFPN Einsum('i,i...->...', ...) nodes into plain Mul + Add chains
+   for native compatibility with OpenCV 4.10.0 DNN (no extra runtime library).
+3. Quantized FP32 initializers to FP16 (~2.40 MB, max_abs_diff <= 0.002 vs FP32).

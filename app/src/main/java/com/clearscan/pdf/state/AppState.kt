@@ -162,6 +162,7 @@ data class ScannerUiState(
     val exportedPdfs: List<ExportedPdfInfo> = emptyList(),
     val engineMode: EngineMode = EngineMode.OPENCV_AI_HD,
     val openCvReady: Boolean = false,
+    val neuralDetectorReady: Boolean = false,
     val busy: BusyState? = null,
     val scanProcessing: ScanProcessingState? = null,
     val toastMessage: String? = null,

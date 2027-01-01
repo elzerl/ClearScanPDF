@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = { controller.navigateHome() },
                                 onToggleEngine = { controller.toggleEngineMode() },
                                 onRenameDocument = { controller.renameDocument(doc.id, it) },
+                                onExportPdf = { controller.openExportDialog(doc.id) },
                                 onOpenCamera = { controller.openCamera(targetDocId = doc.id) },
                                 onLaunchMlKit = { launchMlKitScanner(targetDocId = doc.id) },
                                 onImportGallery = { galleryPicker.launch("image/*") },
@@ -178,6 +179,7 @@ class MainActivity : ComponentActivity() {
                         CameraScreen(
                             pages = targetDoc?.pages.orEmpty(),
                             engineMode = state.engineMode,
+                            neuralDetectorReady = state.neuralDetectorReady,
                             targetDocumentTitle = targetDoc?.title,
                             processingActive = state.scanProcessing != null,
                             onCapture = { file, liveQuad, autoProcessMode ->
