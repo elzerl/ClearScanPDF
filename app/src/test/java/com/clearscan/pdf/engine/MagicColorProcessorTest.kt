@@ -482,4 +482,47 @@ class MagicColorProcessorTest {
         assertTrue("Expected ULTRA_HD ($ultra) > HIGH ($high) > MEDIUM ($med) > COMPACT ($compact) > 0",
             ultra > high && high > med && med > compact && compact > 0L)
     }
+
+    @Test
+    fun chooseRecommendedPresetSelectsCamScanProForPastelColoredPencilDrawing() {
+        val w = 300
+        val h = 400
+        val pastelPage = IntArray(w * h) { rgb(252, 252, 252) }
+        // ~6% soft pastel pink + blue + lilac colored-pencil shading (raw chroma ~28-35, white margin dominates)
+        for (y in 120 until 210) {
+            for (x in 110 until 155) {
+                pastelPage[y * w + x] = rgb(245, 208, 224) // pastel pink dress
+            }
+        }
+        for (y in 210 until 260) {
+            for (x in 110 until 155) {
+                pastelPage[y * w + x] = rgb(208, 224, 244) // pastel blue
+            }
+        }
+        for (y in 120 until 180) {
+            for (x in 155 until 185) {
+                pastelPage[y * w + x] = rgb(224, 208, 240) // pastel lilac
+            }
+        }
+        // Dark coloring-book outlines
+        for (x in 108..187) {
+            pastelPage[120 * w + x] = rgb(38, 36, 38)
+            pastelPage[259 * w + x] = rgb(38, 36, 38)
+        }
+        assertEquals(
+            FilterPreset.CAMSCAN_PRO,
+            MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, pastelPage))
+        )
+
+        // Neutral uncolored line-art page stays AI_CLARITY
+        val bwLineArt = IntArray(w * h) { rgb(252, 252, 252) }
+        for (x in 80..220) {
+            bwLineArt[100 * w + x] = rgb(36, 36, 36)
+            bwLineArt[300 * w + x] = rgb(36, 36, 36)
+        }
+        assertEquals(
+            FilterPreset.AI_CLARITY,
+            MagicColorProcessor.chooseRecommendedPreset(ImageBuffer(w, h, bwLineArt))
+        )
+    }
 }

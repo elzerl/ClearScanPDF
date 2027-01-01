@@ -571,15 +571,16 @@ object OpenCvEngine {
         cropQuad: CropQuad,
         rectifyQuad: CropQuad?,
         deskewAngle: Float,
-        maxOutDim: Int = 0
+        maxOutDim: Int = 0,
+        documentAspect: DocumentAspect = DocumentAspect.ORIGINAL
     ): Bitmap? {
         if (!ensureInitialized()) return null
         val norm = cropQuad.clamped().ordered()
-        if (norm.isFull() &&
-            rectifyQuad == null &&
-            abs(deskewAngle) < 0.1f &&
-            (maxOutDim <= 0 || max(source.width, source.height) <= maxOutDim)
-        ) {
+        val (targetW, targetH) = PerspectiveWarper.computeOutputDimensions(
+            source.width, source.height, norm, documentAspect, maxOutDim
+        )
+        val isIdentityGeom = norm.isFull() && rectifyQuad == null && abs(deskewAngle) < 0.1f
+        if (isIdentityGeom && targetW == source.width && targetH == source.height) {
             return source.copy(Bitmap.Config.ARGB_8888, false)
         }
 
@@ -606,6 +607,24 @@ object OpenCvEngine {
             Utils.bitmapToMat(source, srcRgba)
             val sw = srcRgba.cols().toDouble()
             val sh = srcRgba.rows().toDouble()
+            val (iW, iH) = PerspectiveWarper.computeOutputDimensions(
+                sw.toInt(), sh.toInt(), norm, documentAspect, maxOutDim
+            )
+
+            if (isIdentityGeom) {
+                Imgproc.resize(
+                    srcRgba,
+                    dstRgba,
+                    Size(iW.toDouble(), iH.toDouble()),
+                    0.0,
+                    0.0,
+                    Imgproc.INTER_LANCZOS4
+                )
+                val outBmp = Bitmap.createBitmap(iW, iH, Bitmap.Config.ARGB_8888)
+                Utils.matToBitmap(dstRgba, outBmp)
+                return outBmp
+            }
+
             val maxSX = max(1.0, sw - 1.0)
             val maxSY = max(1.0, sh - 1.0)
 
@@ -614,22 +633,6 @@ object OpenCvEngine {
             val br = Point(norm.bottomRight.x * maxSX, norm.bottomRight.y * maxSY)
             val bl = Point(norm.bottomLeft.x * maxSX, norm.bottomLeft.y * maxSY)
 
-            val widthTop = hypot(tr.x - tl.x, tr.y - tl.y)
-            val widthBot = hypot(br.x - bl.x, br.y - bl.y)
-            val heightLeft = hypot(bl.x - tl.x, bl.y - tl.y)
-            val heightRight = hypot(br.x - tr.x, br.y - tr.y)
-
-            var outW = max(widthTop, widthBot).coerceAtLeast(64.0)
-            var outH = max(heightLeft, heightRight).coerceAtLeast(64.0)
-            val limit = if (maxOutDim > 0) maxOutDim.toDouble() else max(sw, sh)
-            val longest = max(outW, outH)
-            if (longest > limit) {
-                val r = limit / longest
-                outW *= r
-                outH *= r
-            }
-            val iW = outW.roundToInt().coerceAtLeast(64)
-            val iH = outH.roundToInt().coerceAtLeast(64)
             val maxDX = max(1.0, (iW - 1).toDouble())
             val maxDY = max(1.0, (iH - 1).toDouble())
 
@@ -791,6 +794,7 @@ object OpenCvEngine {
         val denoisedBgr = Mat()
         val outBgr = Mat()
         val blurBgr = Mat()
+        val blurMedBgr = Mat()
         val sharpBgr = Mat()
         val outRgba = Mat()
 
@@ -802,10 +806,10 @@ object OpenCvEngine {
             val h = srcBgr.rows()
             val n = w * h
 
-            // 1. Gentle bilateral denoise preserves razor-sharp text strokes while cleaning ISO noise
+            // 1. Edge-preserving bilateral denoise preserves razor-sharp text strokes while cleaning ISO noise
             val isCamScanPro = params.preset == FilterPreset.CAMSCAN_PRO
             val working = if (isCamScanPro) {
-                Imgproc.bilateralFilter(srcBgr, denoisedBgr, 5, 14.0, 14.0)
+                Imgproc.bilateralFilter(srcBgr, denoisedBgr, 7, 16.0, 16.0)
                 denoisedBgr
             } else if (params.preset == FilterPreset.AI_CLARITY ||
                 params.preset == FilterPreset.SHARPEN ||
@@ -833,7 +837,7 @@ object OpenCvEngine {
             ) {
                 try {
                     val clip = when (params.preset) {
-                        FilterPreset.CAMSCAN_PRO -> 1.6
+                        FilterPreset.CAMSCAN_PRO -> 1.8
                         FilterPreset.SHARPEN -> 2.4
                         FilterPreset.AI_CLARITY -> 2.2
                         else -> 1.4
@@ -871,7 +875,7 @@ object OpenCvEngine {
             outBgr.create(h, w, CvType.CV_8UC3)
             outBgr.put(0, 0, bgrBytes)
 
-            // 5. Background-safe OpenCV unsharp mask for razor-sharp thin text & line-art
+            // 5. Background-safe OpenCV unsharp mask (dual-scale micro-contrast for CAMSCAN_PRO)
             val finalMat = if (params.inkDetail > 0.15f && w >= 3 && h >= 3) {
                 val mult = when (params.preset) {
                     FilterPreset.CAMSCAN_PRO -> 1.02
@@ -880,11 +884,18 @@ object OpenCvEngine {
                     FilterPreset.NO_SHADOW -> 0.65
                     else -> 0.78
                 }
-                val sigma = if (isCamScanPro) 1.0 else 1.1
-                val skipLum = if (isCamScanPro) 250f else 245f
+                val skipLum = if (isCamScanPro) 248f else 245f
                 val amount = (params.inkDetail - 0.15f) * mult
-                Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), sigma)
-                Core.addWeighted(outBgr, 1.0 + amount, blurBgr, -amount, 0.0, sharpBgr)
+                if (isCamScanPro) {
+                    val medAmount = 0.18
+                    Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), 0.9)
+                    Imgproc.GaussianBlur(outBgr, blurMedBgr, Size(0.0, 0.0), 2.0)
+                    Core.addWeighted(outBgr, 1.0 + amount, blurBgr, -amount, 0.0, sharpBgr)
+                    Core.addWeighted(sharpBgr, 1.0 + medAmount, blurMedBgr, -medAmount, 0.0, sharpBgr)
+                } else {
+                    Imgproc.GaussianBlur(outBgr, blurBgr, Size(0.0, 0.0), 1.1)
+                    Core.addWeighted(outBgr, 1.0 + amount, blurBgr, -amount, 0.0, sharpBgr)
+                }
                 // Restore spotless white paper pixels so backgrounds stay clean
                 val origBgr = ByteArray(n * 3)
                 val sharpArr = ByteArray(n * 3)
@@ -921,6 +932,7 @@ object OpenCvEngine {
             denoisedBgr.release()
             outBgr.release()
             blurBgr.release()
+            blurMedBgr.release()
             sharpBgr.release()
             outRgba.release()
         }
@@ -1323,6 +1335,7 @@ object OpenCvEngine {
     }
 
     private fun applyCamScanProToneCurveInPlace(bgr: ByteArray, params: EnhanceParams) {
+        val whiten = params.paperWhiten.coerceIn(0f, 1f)
         val brightnessShift = params.brightness.coerceIn(-0.5f, 0.5f) * 48f
         val contrastFactor = (1f + params.contrast.coerceIn(-0.5f, 0.5f) * 1.10f).coerceIn(0.55f, 1.75f)
         val inkDetail = params.inkDetail.coerceIn(0f, 1f)
@@ -1375,6 +1388,16 @@ object OpenCvEngine {
                     g *= s
                     b *= s
                 }
+            }
+
+            // Gentle neutral-only paper-floor polish cleans white coloring margins without touching pastels
+            val finalLum = 0.299f * r + 0.587f * g + 0.114f * b
+            val finalChroma = max(r, max(g, b)) - min(r, min(g, b))
+            if (whiten > 0.40f && finalLum > 244f && finalChroma < 8f) {
+                val t = ((finalLum - 244f) / 6f).coerceIn(0f, 1f)
+                r += (255f - r) * t
+                g += (255f - g) * t
+                b += (255f - b) * t
             }
 
             bgr[i] = b.roundToInt().coerceIn(0, 255).toByte()

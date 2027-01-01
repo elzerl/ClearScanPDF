@@ -3,6 +3,7 @@ package com.clearscan.pdf.io
 import android.content.Context
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.EraseStroke
 import com.clearscan.pdf.engine.FilterPreset
@@ -78,6 +79,7 @@ object DocumentRepository {
         sb.append("\"rectifyQuad\":")
         if (page.rectifyQuad != null) appendQuad(sb, page.rectifyQuad) else sb.append("null")
         sb.append(',')
+        appendField(sb, "documentAspect", page.documentAspect.name); sb.append(',')
         appendField(sb, "autoDeskewEnabled", page.autoDeskewEnabled); sb.append(',')
         appendField(sb, "deskewAngle", page.deskewAngle.toDouble()); sb.append(',')
         appendField(sb, "detectedDeskewAngle", page.detectedDeskewAngle.toDouble()); sb.append(',')
@@ -194,6 +196,10 @@ object DocumentRepository {
         val thumbPath = obj["thumbnailPath"] as? String ?: ""
         val crop = parseQuad(obj["cropQuad"]) ?: CropQuad.FULL
         val rectify = parseQuad(obj["rectifyQuad"])
+        val aspectName = obj["documentAspect"] as? String
+        val documentAspect = runCatching {
+            if (aspectName != null) DocumentAspect.valueOf(aspectName) else DocumentAspect.AUTO_DOCUMENT
+        }.getOrDefault(DocumentAspect.AUTO_DOCUMENT)
         val epMap = obj["enhanceParams"] as? Map<String, Any?>
         val presetName = epMap?.get("preset") as? String
         val preset = runCatching {
@@ -216,6 +222,7 @@ object DocumentRepository {
             rotation90 = (obj["rotation90"] as? Number)?.toInt() ?: 0,
             cropQuad = crop,
             rectifyQuad = rectify,
+            documentAspect = documentAspect,
             autoDeskewEnabled = obj["autoDeskewEnabled"] as? Boolean ?: true,
             deskewAngle = (obj["deskewAngle"] as? Number)?.toFloat() ?: 0f,
             detectedDeskewAngle = (obj["detectedDeskewAngle"] as? Number)?.toFloat() ?: 0f,

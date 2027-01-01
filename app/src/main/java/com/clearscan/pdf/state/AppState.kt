@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
 import com.clearscan.pdf.engine.DeskewGuideLine
+import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.FilterPreset
@@ -20,6 +21,7 @@ data class ScannedPage(
     val rotation90: Int = 0,
     val cropQuad: CropQuad = CropQuad.FULL,
     val rectifyQuad: CropQuad? = null,
+    val documentAspect: DocumentAspect = DocumentAspect.AUTO_DOCUMENT,
     val autoDeskewEnabled: Boolean = true,
     val deskewAngle: Float = 0f,
     val detectedDeskewAngle: Float = 0f,
@@ -76,6 +78,16 @@ data class DeskewAnimationState(
     val verticalGuides: List<DeskewGuideLine> = emptyList(),
     val targetAngleDeg: Float = 0f,
     val is2DRectify: Boolean = false
+)
+
+data class ScanProcessingState(
+    val currentIndex: Int,
+    val totalCount: Int,
+    val stageIndex: Int,
+    val stageTitle: String,
+    val stageDetail: String,
+    val previewBitmap: Bitmap? = null,
+    val isEnhancedReady: Boolean = false
 )
 
 data class BusyState(
@@ -139,6 +151,7 @@ data class ScannerUiState(
     val engineMode: EngineMode = EngineMode.OPENCV_AI_HD,
     val openCvReady: Boolean = false,
     val busy: BusyState? = null,
+    val scanProcessing: ScanProcessingState? = null,
     val toastMessage: String? = null,
     val cropConfirm: CropConfirmState = CropConfirmState(),
     val editor: EditorPreviewState = EditorPreviewState(),

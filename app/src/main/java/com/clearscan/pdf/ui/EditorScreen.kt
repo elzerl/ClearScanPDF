@@ -109,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.EraseStroke
@@ -152,6 +153,7 @@ fun EditorScreen(
     onResetParams: () -> Unit,
     onRunAutoDeskew: () -> Unit,
     onResetRectify2D: () -> Unit,
+    onSetDocumentAspect: (DocumentAspect) -> Unit,
     onSetManualDeskew: (Float) -> Unit,
     onRotate90: (Int) -> Unit,
     onToggleAutoClean: (Boolean) -> Unit,
@@ -285,18 +287,23 @@ fun EditorScreen(
                         anim = preview.deskewAnim,
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (preview.activeTab == EditorTab.CROP && (preview.rawRotatedBitmap != null || preview.originalBitmap != null)) {
-                    val cropBitmap = preview.rawRotatedBitmap ?: preview.originalBitmap!!
-                    CropOverlayCanvas(
-                        bitmap = cropBitmap,
-                        quad = preview.cropDraft,
-                        onQuadChange = onUpdateCropDraft,
-                        magneticSnapEnabled = magneticSnap,
-                        onToggleMagneticSnap = { magneticSnap = !magneticSnap },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    )
+                } else if (preview.activeTab == EditorTab.CROP) {
+                    val cropBitmap = preview.rawRotatedBitmap?.takeUnless { it.isRecycled }
+                        ?: preview.originalBitmap?.takeUnless { it.isRecycled }
+                    if (cropBitmap != null) {
+                        CropOverlayCanvas(
+                            bitmap = cropBitmap,
+                            quad = preview.cropDraft,
+                            onQuadChange = onUpdateCropDraft,
+                            magneticSnapEnabled = magneticSnap,
+                            onToggleMagneticSnap = { magneticSnap = !magneticSnap },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        )
+                    } else {
+                        CircularProgressIndicator(color = EmeraldAccent)
+                    }
                 } else if (preview.activeTab == EditorTab.CLEAN && !preview.compareOriginal) {
                     ManualEraseOverlayCanvas(
                         bitmap = preview.processedBitmap,
@@ -656,6 +663,7 @@ fun EditorScreen(
                                         isAnimating = preview.deskewAnim != null,
                                         onRunAutoDeskew = onRunAutoDeskew,
                                         onResetRectify2D = onResetRectify2D,
+                                        onSetDocumentAspect = onSetDocumentAspect,
                                         onSetManualDeskew = onSetManualDeskew,
                                         onRotate90 = onRotate90
                                     )
@@ -1138,6 +1146,7 @@ private fun DeskewPanel(
     isAnimating: Boolean,
     onRunAutoDeskew: () -> Unit,
     onResetRectify2D: () -> Unit,
+    onSetDocumentAspect: (DocumentAspect) -> Unit,
     onSetManualDeskew: (Float) -> Unit,
     onRotate90: (Int) -> Unit
 ) {
@@ -1147,8 +1156,8 @@ private fun DeskewPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Button(
             onClick = onRunAutoDeskew,
@@ -1215,6 +1224,52 @@ private fun DeskewPanel(
                             fontWeight = FontWeight.SemiBold
                         )
                     )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = "Proporsi Dokumen",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = SlateInk,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DocumentAspect.entries.forEach { aspect ->
+                    val selected = page.documentAspect == aspect
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) TealContainer else SurfaceMuted,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) TealPrimary else SlateBorder
+                        ),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onSetDocumentAspect(aspect) }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = aspect.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (selected) TealOnContainer else SlateInk,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

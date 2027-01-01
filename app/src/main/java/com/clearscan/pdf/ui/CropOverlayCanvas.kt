@@ -83,6 +83,8 @@ fun CropOverlayCanvas(
     magneticSnapEnabled: Boolean = true,
     onToggleMagneticSnap: (() -> Unit)? = null
 ) {
+    if (bitmap.isRecycled || bitmap.width < 2 || bitmap.height < 2) return
+
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val cornerRadiusPx = with(density) { 11.dp.toPx() }
@@ -99,6 +101,7 @@ fun CropOverlayCanvas(
 
     val snapper by produceState<PaperCornerSnapper?>(initialValue = null, key1 = bitmap) {
         value = withContext(Dispatchers.Default) {
+            if (bitmap.isRecycled) return@withContext null
             runCatching {
                 val det = ProcessingEngine.detectDocumentQuad(bitmap)
                 val ext = if (!det.isFull()) det.asList() else emptyList()
@@ -117,9 +120,11 @@ fun CropOverlayCanvas(
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val boxW = with(density) { maxWidth.toPx() }
         val boxH = with(density) { maxHeight.toPx() }
+        if (boxW <= 1f || boxH <= 1f) return@BoxWithConstraints
         val scale = min(boxW / bitmap.width.toFloat(), boxH / bitmap.height.toFloat())
         val imgW = bitmap.width * scale
         val imgH = bitmap.height * scale
+        if (!scale.isFinite() || imgW <= 1f || imgH <= 1f) return@BoxWithConstraints
         val offsetX = (boxW - imgW) * 0.5f
         val offsetY = (boxH - imgH) * 0.5f
 

@@ -20,6 +20,13 @@ enum class EngineMode(val label: String) {
     CLEARSCAN_CLASSIC("ClearScan Klasik")
 }
 
+enum class DocumentAspect(val label: String, val portraitRatio: Float) {
+    AUTO_DOCUMENT("Dokumen A4", 1.414f),
+    A4("A4 (1:1,41)", 1.414f),
+    FOLIO("Folio (1:1,53)", 1.533f),
+    ORIGINAL("Asli", 0f)
+}
+
 data class EnhanceParams(
     val preset: FilterPreset = FilterPreset.MAGIC_COLOR,
     val paperWhiten: Float = 0.96f,

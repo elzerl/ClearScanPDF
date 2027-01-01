@@ -13,10 +13,11 @@ object DocumentPipeline {
         rotation90: Int,
         cropQuad: CropQuad,
         deskewAngle: Float,
-        rectifyQuad: CropQuad? = null
+        rectifyQuad: CropQuad? = null,
+        documentAspect: DocumentAspect = DocumentAspect.ORIGINAL
     ): ImageBuffer {
         val rotated = ImageOps.rotate90(source, rotation90)
-        val cropped = PerspectiveWarper.warp(rotated, cropQuad)
+        val cropped = PerspectiveWarper.warp(rotated, cropQuad, documentAspect)
         val rectified = if (rectifyQuad != null) {
             PerspectiveWarper.warpRectify(cropped, rectifyQuad)
         } else {
@@ -36,9 +37,10 @@ object DocumentPipeline {
         deskewAngle: Float,
         enhanceParams: EnhanceParams,
         rectifyQuad: CropQuad? = null,
-        cleanParams: CleanParams = CleanParams()
+        cleanParams: CleanParams = CleanParams(),
+        documentAspect: DocumentAspect = DocumentAspect.ORIGINAL
     ): ImageBuffer {
-        val geometry = processGeometry(source, rotation90, cropQuad, deskewAngle, rectifyQuad)
+        val geometry = processGeometry(source, rotation90, cropQuad, deskewAngle, rectifyQuad, documentAspect)
         val enhanced = MagicColorProcessor.enhance(geometry, enhanceParams)
         return BlackMarkCleaner.apply(enhanced, cleanParams)
     }

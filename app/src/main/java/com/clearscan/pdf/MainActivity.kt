@@ -24,6 +24,7 @@ import com.clearscan.pdf.ui.DocumentDetailScreen
 import com.clearscan.pdf.ui.EditorScreen
 import com.clearscan.pdf.ui.ExportPdfDialog
 import com.clearscan.pdf.ui.HomeScreen
+import com.clearscan.pdf.ui.ScanProcessingOverlay
 import com.clearscan.pdf.ui.theme.ClearScanTheme
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
@@ -242,6 +243,7 @@ class MainActivity : ComponentActivity() {
                                 onResetParams = { controller.resetCurrentEnhanceParams() },
                                 onRunAutoDeskew = { controller.runAutoDeskewCurrent() },
                                 onResetRectify2D = { controller.resetRectify2D() },
+                                onSetDocumentAspect = { controller.setDocumentAspect(it) },
                                 onSetManualDeskew = { controller.setManualDeskewAngle(it) },
                                 onRotate90 = { controller.rotate90(it) },
                                 onToggleAutoClean = { controller.setAutoCleanBlackMarks(it) },
@@ -271,6 +273,10 @@ class MainActivity : ComponentActivity() {
                     onShareResult = { PdfIoManager.sharePdf(this@MainActivity, it.file) },
                     onShareResults = { PdfIoManager.sharePdfs(this@MainActivity, it.map { f -> f.file }) }
                 )
+
+                state.scanProcessing?.let { processingState ->
+                    ScanProcessingOverlay(state = processingState)
+                }
             }
         }
     }

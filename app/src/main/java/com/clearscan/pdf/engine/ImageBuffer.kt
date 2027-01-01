@@ -51,12 +51,15 @@ data class CropQuad(
             bottomLeft.x <= eps && bottomLeft.y >= 1f - eps
     }
 
-    fun clamped(): CropQuad = CropQuad(
-        topLeft = PointF2D(topLeft.x.coerceIn(0f, 1f), topLeft.y.coerceIn(0f, 1f)),
-        topRight = PointF2D(topRight.x.coerceIn(0f, 1f), topRight.y.coerceIn(0f, 1f)),
-        bottomRight = PointF2D(bottomRight.x.coerceIn(0f, 1f), bottomRight.y.coerceIn(0f, 1f)),
-        bottomLeft = PointF2D(bottomLeft.x.coerceIn(0f, 1f), bottomLeft.y.coerceIn(0f, 1f))
-    )
+    fun clamped(): CropQuad {
+        fun Float.safeUnit(def: Float): Float = if (isFinite()) coerceIn(0f, 1f) else def
+        return CropQuad(
+            topLeft = PointF2D(topLeft.x.safeUnit(0f), topLeft.y.safeUnit(0f)),
+            topRight = PointF2D(topRight.x.safeUnit(1f), topRight.y.safeUnit(0f)),
+            bottomRight = PointF2D(bottomRight.x.safeUnit(1f), bottomRight.y.safeUnit(1f)),
+            bottomLeft = PointF2D(bottomLeft.x.safeUnit(0f), bottomLeft.y.safeUnit(1f))
+        )
+    }
 
     fun ordered(): CropQuad {
         val pts = listOf(topLeft, topRight, bottomRight, bottomLeft)

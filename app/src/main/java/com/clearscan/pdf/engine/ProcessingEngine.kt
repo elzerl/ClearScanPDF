@@ -36,6 +36,24 @@ object ProcessingEngine {
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
     }
 
+    fun detectResidualBorderCrop(bitmap: Bitmap): CropQuad {
+        val longest = max(bitmap.width, bitmap.height)
+        val scale = if (longest > 300) 300f / longest.toFloat() else 1f
+        val small = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                max(1, (bitmap.width * scale).roundToInt()),
+                max(1, (bitmap.height * scale).roundToInt()),
+                true
+            )
+        } else bitmap
+        return try {
+            PerspectiveWarper.detectResidualBorderCrop(small.toImageBuffer())
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+    }
+
     fun processGeometry(
         source: Bitmap,
         rotation90: Int,
@@ -43,7 +61,8 @@ object ProcessingEngine {
         deskewAngle: Float,
         mode: EngineMode = EngineMode.OPENCV_AI_HD,
         maxOutDim: Int = 0,
-        rectifyQuad: CropQuad? = null
+        rectifyQuad: CropQuad? = null,
+        documentAspect: DocumentAspect = DocumentAspect.ORIGINAL
     ): Bitmap {
         val rotated = rotate90Bitmap(source, rotation90)
         val shouldRecycleRotated = rotated !== source
@@ -51,14 +70,14 @@ object ProcessingEngine {
         return try {
             if (mode == EngineMode.OPENCV_AI_HD && OpenCvEngine.ensureInitialized()) {
                 val warped = OpenCvEngine.warpCompositeCubic(
-                    rotated, cropQuad, rectifyQuad, deskewAngle, maxOutDim
+                    rotated, cropQuad, rectifyQuad, deskewAngle, maxOutDim, documentAspect
                 )
                 if (warped != null) return warped
             }
 
             // Pure-Kotlin fallback
             val srcBuf = rotated.toImageBuffer()
-            val geom = DocumentPipeline.processGeometry(srcBuf, 0, cropQuad, deskewAngle, rectifyQuad)
+            val geom = DocumentPipeline.processGeometry(srcBuf, 0, cropQuad, deskewAngle, rectifyQuad, documentAspect)
             val scaled = if (maxOutDim > 0 && max(geom.width, geom.height) > maxOutDim) {
                 ImageOps.downsample(geom, maxOutDim)
             } else {
@@ -234,9 +253,12 @@ object ProcessingEngine {
         mode: EngineMode = EngineMode.OPENCV_AI_HD,
         maxOutDim: Int = 0,
         rectifyQuad: CropQuad? = null,
-        cleanParams: CleanParams = CleanParams()
+        cleanParams: CleanParams = CleanParams(),
+        documentAspect: DocumentAspect = DocumentAspect.ORIGINAL
     ): Bitmap {
-        val geom = processGeometry(source, rotation90, cropQuad, deskewAngle, mode, maxOutDim, rectifyQuad)
+        val geom = processGeometry(
+            source, rotation90, cropQuad, deskewAngle, mode, maxOutDim, rectifyQuad, documentAspect
+        )
         return try {
             enhanceAndClean(geom, enhanceParams, cleanParams, mode)
         } finally {

@@ -200,4 +200,69 @@ class PerspectiveWarperTest {
         assertEquals(0.0f, leftClamped.topLeft.x, 0.001f)
         assertEquals(0.0f, leftClamped.bottomLeft.x, 0.001f)
     }
+
+    @Test
+    fun autoDocumentAspectRestoresSquishedPortraitToA4AndRecoversTrapezoid3DAspect() {
+        // 1. Squished portrait (436x513, H/W = 1.177 like oblique ClearScan crop) -> A4 (1.414)
+        val squished = ImageBuffer(436, 513, IntArray(436 * 513) { rgb(245, 245, 245) })
+        val origOut = PerspectiveWarper.warp(squished, CropQuad.FULL, DocumentAspect.ORIGINAL)
+        assertSame(squished, origOut)
+
+        val autoOut = PerspectiveWarper.warp(squished, CropQuad.FULL, DocumentAspect.AUTO_DOCUMENT)
+        val autoRatio = autoOut.height.toFloat() / autoOut.width.toFloat()
+        assertEquals(1.414f, autoRatio, 0.02f)
+
+        val folioOut = PerspectiveWarper.warp(squished, CropQuad.FULL, DocumentAspect.FOLIO)
+        val folioRatio = folioOut.height.toFloat() / folioOut.width.toFloat()
+        assertEquals(1.533f, folioRatio, 0.02f)
+
+        // Square photo stays square under AUTO_DOCUMENT (< 1.06 guard)
+        val square = ImageBuffer(300, 300, IntArray(300 * 300) { rgb(240, 240, 240) })
+        val squareAuto = PerspectiveWarper.warp(square, CropQuad.FULL, DocumentAspect.AUTO_DOCUMENT)
+        assertEquals(1.0f, squareAuto.height.toFloat() / squareAuto.width.toFloat(), 0.01f)
+
+        // 2. Oblique trapezoid quad triggers Zhang & He 3D planar aspect recovery (> naive edge ratio)
+        val trap = CropQuad(
+            topLeft = PointF2D(0.22f, 0.16f),
+            topRight = PointF2D(0.78f, 0.16f),
+            bottomRight = PointF2D(0.92f, 0.88f),
+            bottomLeft = PointF2D(0.08f, 0.88f)
+        )
+        val (naiveW, naiveH) = PerspectiveWarper.computeOutputDimensions(1000, 1000, CropQuad.FULL, DocumentAspect.ORIGINAL)
+        assertEquals(1000, naiveW)
+        assertEquals(1000, naiveH)
+        val (recW, recH) = PerspectiveWarper.computeOutputDimensions(1000, 1000, trap, DocumentAspect.ORIGINAL)
+        val recRatio = recH.toFloat() / recW.toFloat()
+        assertTrue("Expected Zhang & He recovered ratio ($recRatio) > naive 0.86", recRatio > 0.88f && recRatio < 2.2f)
+    }
+
+    @Test
+    fun detectResidualBorderCropTrimsWoodSliverWithoutCuttingPaper() {
+        val w = 300
+        val h = 400
+        val pixels = IntArray(w * h) { rgb(252, 252, 252) }
+        // Add 6% right wooden desk sliver and 2% top wood sliver
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                if (x >= (w * 0.94f).toInt() || y < (h * 0.02f).toInt()) {
+                    pixels[y * w + x] = rgb(165, 118, 68)
+                }
+            }
+        }
+        val trimmed = PerspectiveWarper.detectResidualBorderCrop(ImageBuffer(w, h, pixels))
+        assertTrue("Expected residual border crop non-FULL: $trimmed", !trimmed.isFull())
+        assertTrue("Expected right edge trimmed inward (<0.95): ${trimmed.topRight.x}", trimmed.topRight.x < 0.95f)
+        assertTrue("Expected top edge trimmed downward (>0.01): ${trimmed.topLeft.y}", trimmed.topLeft.y > 0.01f)
+        assertEquals("Clean left edge should stay untouched", 0f, trimmed.topLeft.x, 0.001f)
+        assertEquals("Clean bottom edge should stay untouched", 1f, trimmed.bottomLeft.y, 0.001f)
+
+        // Clean white paper with dark text lines must NOT be trimmed
+        val clean = IntArray(w * h) { rgb(252, 252, 252) }
+        for (y in 40 until 360 step 24) {
+            for (x in 30 until 270) {
+                clean[y * w + x] = rgb(36, 36, 36)
+            }
+        }
+        assertEquals(CropQuad.FULL, PerspectiveWarper.detectResidualBorderCrop(ImageBuffer(w, h, clean)))
+    }
 }

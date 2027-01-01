@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import com.clearscan.pdf.engine.CleanParams
 import com.clearscan.pdf.engine.CropQuad
+import com.clearscan.pdf.engine.DocumentAspect
 import com.clearscan.pdf.engine.EngineMode
 import com.clearscan.pdf.engine.EnhanceParams
 import com.clearscan.pdf.engine.EraseStroke
@@ -533,9 +534,12 @@ class ScannerController(private val appContext: Context) {
                         File(page.sourceFilePath), AndroidBitmapAdapter.MAX_RAW_DIM
                     )
                     val cropped = try {
-                        ProcessingEngine.processGeometry(srcBmp, rot, quad, 0f, engine, maxOutDim = 1400)
+                        ProcessingEngine.processGeometry(
+                            srcBmp, rot, quad, 0f, engine, maxOutDim = 1400,
+                            documentAspect = DocumentAspect.AUTO_DOCUMENT
+                        )
                     } finally {
-                        srcBmp.recycle()
+                        if (!srcBmp.isRecycled) srcBmp.recycle()
                     }
                     try {
                         val preset = ProcessingEngine.chooseRecommendedPreset(cropped)
@@ -543,6 +547,7 @@ class ScannerController(private val appContext: Context) {
                             rotation90 = rot,
                             cropQuad = quad,
                             rectifyQuad = null,
+                            documentAspect = DocumentAspect.AUTO_DOCUMENT,
                             autoDeskewEnabled = true,
                             deskewAngle = 0f,
                             detectedDeskewAngle = 0f,
@@ -588,64 +593,195 @@ class ScannerController(private val appContext: Context) {
         if (uris.isEmpty()) return
         val engine = _uiState.value.engineMode
         scope.launch {
-            _uiState.update { it.copy(busy = BusyState("Mengimpor hasil scan...", 0, uris.size)) }
             val imported = ArrayList<ScannedPage>(uris.size)
             try {
                 val resolvedDocId = ensureTargetDocument(targetDocId, defaultDocTitle("Scan"))
-                val singleAutoAnimate = uris.size == 1
                 for ((i, uri) in uris.withIndex()) {
+                    val pageNum = i + 1
+                    val total = uris.size
                     _uiState.update {
-                        it.copy(busy = BusyState("Menyimpan halaman ${i + 1}/${uris.size}...", i + 1, uris.size))
+                        it.copy(
+                            busy = null,
+                            scanProcessing = ScanProcessingState(
+                                currentIndex = pageNum,
+                                totalCount = total,
+                                stageIndex = 1,
+                                stageTitle = "Memuat hasil scan...",
+                                stageDetail = "Menyimpan gambar resolusi maksimal",
+                                previewBitmap = it.scanProcessing?.previewBitmap,
+                                isEnhancedReady = false
+                            )
+                        )
                     }
-                    val page = withContext(Dispatchers.Default) {
-                        val destFile = File(pagesDir, "page_${UUID.randomUUID()}.jpg")
-                        val (rawW, rawH) = AndroidBitmapAdapter.preserveRawOrNormalizeUri(
+
+                    val destFile = File(pagesDir, "page_${UUID.randomUUID()}.jpg")
+                    val (rawW, rawH) = withContext(Dispatchers.Default) {
+                        AndroidBitmapAdapter.preserveRawOrNormalizeUri(
                             appContext, uri, destFile, AndroidBitmapAdapter.MAX_RAW_DIM
                         )
-                        if (singleAutoAnimate) {
-                            val workBmp = AndroidBitmapAdapter.decodeNormalizedBitmap(destFile, maxDim = 1400)
-                            val preset = try {
-                                ProcessingEngine.chooseRecommendedPreset(workBmp)
-                            } finally {
-                                workBmp.recycle()
-                            }
-                            val thumbFile = File(thumbsDir, "thumb_${UUID.randomUUID()}.jpg")
-                            val created = ScannedPage(
-                                sourceFilePath = destFile.absolutePath,
-                                thumbnailPath = thumbFile.absolutePath,
-                                sourceWidth = rawW,
-                                sourceHeight = rawH,
-                                rotation90 = 0,
-                                cropQuad = CropQuad.FULL,
-                                rectifyQuad = null,
-                                autoDeskewEnabled = true,
-                                deskewAngle = 0f,
-                                deskewSummary = "Menyiapkan Rata Cetak...",
-                                enhanceParams = preset.defaultParams()
+                    }
+
+                    val workBmp = withContext(Dispatchers.Default) {
+                        AndroidBitmapAdapter.decodeNormalizedBitmap(destFile, maxDim = 2200)
+                    }
+
+                    // Keep a dedicated UI preview copy separate from workBmp so Compose never draws a recycled bitmap.
+                    val uiRawPreview = withContext(Dispatchers.Default) {
+                        val s = scaleDownIfNeeded(workBmp, 1200)
+                        if (s === workBmp) workBmp.copy(Bitmap.Config.ARGB_8888, false) else s
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            scanProcessing = ScanProcessingState(
+                                currentIndex = pageNum,
+                                totalCount = total,
+                                stageIndex = 1,
+                                stageTitle = "Memotong tepi & proporsi dokumen...",
+                                stageDetail = "Menghapus pinggiran meja & menyesuaikan rasio A4",
+                                previewBitmap = uiRawPreview,
+                                isEnhancedReady = false
                             )
-                            regenerateThumbnailSync(created, engine)
-                            created
-                        } else {
-                            buildInitialPage(destFile, rawW, rawH, detectEdges = false, fallbackQuad = null, engine = engine)
+                        )
+                    }
+
+                    var cropped: Bitmap? = null
+                    var hdGeom: Bitmap? = null
+                    try {
+                        val trimQuad = withContext(Dispatchers.Default) {
+                            ProcessingEngine.detectResidualBorderCrop(workBmp)
+                        }
+                        cropped = withContext(Dispatchers.Default) {
+                            ProcessingEngine.processGeometry(
+                                source = workBmp,
+                                rotation90 = 0,
+                                cropQuad = trimQuad,
+                                deskewAngle = 0f,
+                                mode = engine,
+                                maxOutDim = 2000,
+                                documentAspect = DocumentAspect.AUTO_DOCUMENT
+                            )
+                        }
+
+                        _uiState.update {
+                            it.copy(
+                                scanProcessing = ScanProcessingState(
+                                    currentIndex = pageNum,
+                                    totalCount = total,
+                                    stageIndex = 2,
+                                    stageTitle = "Menganalisis warna & garis teks...",
+                                    stageDetail = "Memilih filter terbaik & memeriksa kemiringan",
+                                    previewBitmap = uiRawPreview,
+                                    isEnhancedReady = false
+                                )
+                            )
+                        }
+
+                        val (preset, rect) = withContext(Dispatchers.Default) {
+                            val p = ProcessingEngine.chooseRecommendedPreset(cropped!!)
+                            val r = ProcessingEngine.analyzeRectification(cropped!!)
+                            p to r
+                        }
+
+                        _uiState.update {
+                            it.copy(
+                                scanProcessing = ScanProcessingState(
+                                    currentIndex = pageNum,
+                                    totalCount = total,
+                                    stageIndex = 3,
+                                    stageTitle = "Meratakan & meningkatkan AI HD...",
+                                    stageDetail = "${preset.label} • ${rect.summary}",
+                                    previewBitmap = uiRawPreview,
+                                    isEnhancedReady = false
+                                )
+                            )
+                        }
+
+                        val params = preset.defaultParams()
+                        val thumbFile = File(thumbsDir, "thumb_${UUID.randomUUID()}.jpg")
+                        val enhancedBmp = withContext(Dispatchers.Default) {
+                            hdGeom = ProcessingEngine.processGeometry(
+                                source = workBmp,
+                                rotation90 = 0,
+                                cropQuad = trimQuad,
+                                deskewAngle = rect.deskewAngleDeg,
+                                mode = engine,
+                                maxOutDim = 2000,
+                                rectifyQuad = rect.rectifyQuad,
+                                documentAspect = DocumentAspect.AUTO_DOCUMENT
+                            )
+                            val enhanced = ProcessingEngine.enhanceAndClean(
+                                hdGeom!!, params, CleanParams(), engine
+                            )
+                            val thumbSmall = scaleDownIfNeeded(enhanced, 480)
+                            AndroidBitmapAdapter.saveJpeg(thumbSmall, thumbFile, quality = 85)
+                            if (thumbSmall !== enhanced && !thumbSmall.isRecycled) {
+                                thumbSmall.recycle()
+                            }
+                            enhanced
+                        }
+
+                        val page = ScannedPage(
+                            sourceFilePath = destFile.absolutePath,
+                            thumbnailPath = thumbFile.absolutePath,
+                            sourceWidth = rawW,
+                            sourceHeight = rawH,
+                            rotation90 = 0,
+                            cropQuad = trimQuad,
+                            rectifyQuad = rect.rectifyQuad,
+                            documentAspect = DocumentAspect.AUTO_DOCUMENT,
+                            autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
+                            deskewAngle = rect.deskewAngleDeg,
+                            detectedDeskewAngle = rect.deskewAngleDeg,
+                            detectedDeskewConfidence = rect.confidence,
+                            deskewSummary = rect.summary,
+                            enhanceParams = params
+                        )
+                        imported.add(page)
+
+                        _uiState.update {
+                            it.copy(
+                                scanProcessing = ScanProcessingState(
+                                    currentIndex = pageNum,
+                                    totalCount = total,
+                                    stageIndex = 4,
+                                    stageTitle = "Halaman siap kualitas maksimal",
+                                    stageDetail = "${preset.label} • ${DocumentAspect.AUTO_DOCUMENT.label}",
+                                    previewBitmap = enhancedBmp,
+                                    isEnhancedReady = true
+                                )
+                            )
+                        }
+                        delay(600L)
+                    } finally {
+                        if (hdGeom != null && hdGeom !== workBmp && !hdGeom!!.isRecycled) {
+                            hdGeom!!.recycle()
+                        }
+                        if (cropped != null && cropped !== workBmp && !cropped!!.isRecycled) {
+                            cropped!!.recycle()
+                        }
+                        if (!workBmp.isRecycled) {
+                            workBmp.recycle()
                         }
                     }
-                    imported.add(page)
                 }
+
                 appendPagesToDocument(resolvedDocId, imported)
                 _uiState.update {
                     it.copy(
                         busy = null,
-                        toastMessage = "${imported.size} halaman siap diedit"
+                        scanProcessing = null,
+                        toastMessage = "${imported.size} halaman selesai diproses HD"
                     )
                 }
-                if (imported.size == 1) {
-                    openEditor(resolvedDocId, imported.first().id, autoAnimateDeskew = true)
-                } else {
-                    openDocument(resolvedDocId)
-                }
+                openEditor(resolvedDocId, imported.first().id, autoAnimateDeskew = false)
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(busy = null, toastMessage = "Gagal mengimpor hasil AI: ${e.message}")
+                    it.copy(
+                        busy = null,
+                        scanProcessing = null,
+                        toastMessage = "Gagal memproses hasil scan: ${e.message}"
+                    )
                 }
             }
         }
@@ -781,7 +917,10 @@ class ScannerController(private val appContext: Context) {
                 CropQuad.FULL
             }
 
-            val cropped = ProcessingEngine.processGeometry(workBmp, 0, cropQuad, 0f, engine, maxOutDim = 1800)
+            val cropped = ProcessingEngine.processGeometry(
+                workBmp, 0, cropQuad, 0f, engine, maxOutDim = 1800,
+                documentAspect = DocumentAspect.AUTO_DOCUMENT
+            )
             try {
                 val rect = ProcessingEngine.analyzeRectification(cropped)
                 val preset = ProcessingEngine.chooseRecommendedPreset(cropped)
@@ -798,13 +937,14 @@ class ScannerController(private val appContext: Context) {
                         enhanceParams = params,
                         mode = engine,
                         maxOutDim = 480,
-                        rectifyQuad = rect.rectifyQuad
+                        rectifyQuad = rect.rectifyQuad,
+                        documentAspect = DocumentAspect.AUTO_DOCUMENT
                     )
                 } finally {
-                    if (smallSrc !== workBmp) smallSrc.recycle()
+                    if (smallSrc !== workBmp && !smallSrc.isRecycled) smallSrc.recycle()
                 }
                 AndroidBitmapAdapter.saveJpeg(thumbBmp, thumbFile, quality = 85)
-                thumbBmp.recycle()
+                if (!thumbBmp.isRecycled) thumbBmp.recycle()
 
                 ScannedPage(
                     sourceFilePath = sourceFile.absolutePath,
@@ -814,6 +954,7 @@ class ScannerController(private val appContext: Context) {
                     rotation90 = 0,
                     cropQuad = cropQuad,
                     rectifyQuad = rect.rectifyQuad,
+                    documentAspect = DocumentAspect.AUTO_DOCUMENT,
                     autoDeskewEnabled = rect.rectifyQuad != null || abs(rect.deskewAngleDeg) >= 0.1f,
                     deskewAngle = rect.deskewAngleDeg,
                     detectedDeskewAngle = rect.deskewAngleDeg,
@@ -822,7 +963,7 @@ class ScannerController(private val appContext: Context) {
                     enhanceParams = params
                 )
             } finally {
-                if (cropped !== workBmp) cropped.recycle()
+                if (cropped !== workBmp && !cropped.isRecycled) cropped.recycle()
             }
         } finally {
             workBmp.recycle()
@@ -939,8 +1080,8 @@ class ScannerController(private val appContext: Context) {
                     )
                     try {
                         val rawRotated = ProcessingEngine.rotate90Bitmap(fullRaw, page.rotation90)
-                        val uiRaw = scaleDownIfNeeded(rawRotated, 1600)
-                        if (rawRotated !== fullRaw && rawRotated !== uiRaw) rawRotated.recycle()
+                        val uiRaw = makeSafeUiRaw(rawRotated, fullRaw, 1600)
+                        if (rawRotated !== fullRaw && rawRotated !== uiRaw && !rawRotated.isRecycled) rawRotated.recycle()
 
                         val preCrop = ProcessingEngine.processGeometry(
                             source = fullRaw,
@@ -949,14 +1090,15 @@ class ScannerController(private val appContext: Context) {
                             deskewAngle = 0f,
                             mode = engine,
                             maxOutDim = 1600,
-                            rectifyQuad = null
+                            rectifyQuad = null,
+                            documentAspect = page.documentAspect
                         )
                         val beforeBmp = ProcessingEngine.enhanceAndClean(
                             preCrop, page.enhanceParams, page.cleanParams, engine
                         )
                         Triple(uiRaw, preCrop, beforeBmp)
                     } finally {
-                        fullRaw.recycle()
+                        if (!fullRaw.isRecycled) fullRaw.recycle()
                     }
                 }
                 val (uiRaw, preCrop, beforeBmp) = rawScanData
@@ -1017,8 +1159,9 @@ class ScannerController(private val appContext: Context) {
                             cropQuad = page.cropQuad,
                             deskewAngle = rect.deskewAngleDeg,
                             mode = engine,
-                            maxOutDim = 2200,
-                            rectifyQuad = rect.rectifyQuad
+                            maxOutDim = 2400,
+                            rectifyQuad = rect.rectifyQuad,
+                            documentAspect = page.documentAspect
                         )
                         val fastGeom = scaleDownIfNeeded(hdGeom, 1000)
                         val afterBmp = ProcessingEngine.enhanceAndClean(
@@ -1026,7 +1169,7 @@ class ScannerController(private val appContext: Context) {
                         )
                         Triple(hdGeom, fastGeom, afterBmp)
                     } finally {
-                        fullRaw.recycle()
+                        if (!fullRaw.isRecycled) fullRaw.recycle()
                     }
                 }
 
@@ -1045,7 +1188,7 @@ class ScannerController(private val appContext: Context) {
                     revision = page.revision + 1
                 )
                 val rawKey = "${updated.id}|rot=${updated.rotation90}"
-                val geomKey = "$rawKey|crop=${updated.cropQuad}|rect=${updated.rectifyQuad}|skew=${updated.deskewAngle}|eng=$engine"
+                val geomKey = "$rawKey|crop=${updated.cropQuad}|rect=${updated.rectifyQuad}|skew=${updated.deskewAngle}|asp=${updated.documentAspect.name}|eng=$engine"
                 cachedRawRotated = uiRaw
                 cachedHdGeometry = hdGeom
                 cachedFastGeometry = fastGeom
@@ -1139,6 +1282,22 @@ class ScannerController(private val appContext: Context) {
         _uiState.update { it.copy(editor = it.editor.copy(deskewAnim = null)) }
         loadEditorPreview(docId, updated, forceReloadSource = false)
         showToast("Rata 2D direset")
+    }
+
+    fun setDocumentAspect(aspect: DocumentAspect) {
+        deskewAnimJob?.cancel()
+        deskewAnimJob = null
+        val (docId, page) = currentEditorPage() ?: return
+        if (page.documentAspect == aspect) return
+        val updated = page.copy(
+            documentAspect = aspect,
+            rectifyQuad = null,
+            revision = page.revision + 1
+        )
+        updatePageInDocument(docId, updated)
+        _uiState.update { it.copy(editor = it.editor.copy(deskewAnim = null)) }
+        loadEditorPreview(docId, updated, forceReloadSource = false)
+        showToast("Proporsi: ${aspect.label}")
     }
 
     fun setManualDeskewAngle(angleDeg: Float) {
@@ -1251,6 +1410,17 @@ class ScannerController(private val appContext: Context) {
         deskewAnimJob = null
         val (docId, page) = currentEditorPage() ?: return
         val draft = _uiState.value.editor.cropDraft.clamped().ordered()
+        val pts = draft.asList()
+        var signedArea = 0f
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            signedArea += a.x * b.y - b.x * a.y
+        }
+        if (abs(signedArea * 0.5f) < 0.015f) {
+            showToast("Area potongan terlalu kecil")
+            return
+        }
         val updated = page.copy(
             cropQuad = draft,
             rectifyQuad = null,
@@ -1312,7 +1482,10 @@ class ScannerController(private val appContext: Context) {
                 val next = withContext(Dispatchers.Default) {
                     val bmp = AndroidBitmapAdapter.decodeNormalizedBitmap(File(p.sourceFilePath), maxDim = 2000)
                     val cropped = try {
-                        ProcessingEngine.processGeometry(bmp, p.rotation90, p.cropQuad, 0f, engine, maxOutDim = 1800)
+                        ProcessingEngine.processGeometry(
+                            bmp, p.rotation90, p.cropQuad, 0f, engine, maxOutDim = 1800,
+                            documentAspect = p.documentAspect
+                        )
                     } finally {
                         bmp.recycle()
                     }
@@ -1678,35 +1851,41 @@ class ScannerController(private val appContext: Context) {
             }
             try {
                 val rawKey = "${page.id}|rot=${page.rotation90}"
-                val geomKey = "$rawKey|crop=${page.cropQuad}|rect=${page.rectifyQuad}|skew=${page.deskewAngle}|eng=$engine"
+                val geomKey = "$rawKey|crop=${page.cropQuad}|rect=${page.rectifyQuad}|skew=${page.deskewAngle}|asp=${page.documentAspect.name}|eng=$engine"
 
                 val (rawBmp, hdGeom, hdEnhanced) = withContext(Dispatchers.Default) {
                     val needGeom = forceReloadSource ||
                         cachedPageId != page.id ||
                         cachedGeometryKey != geomKey ||
                         cachedEngineMode != engine ||
-                        cachedHdGeometry == null
+                        cachedHdGeometry == null ||
+                        cachedRawRotated?.isRecycled != false
 
                     if (needGeom) {
                         val fullRaw = AndroidBitmapAdapter.decodeNormalizedBitmap(
                             File(page.sourceFilePath),
                             maxDim = AndroidBitmapAdapter.MAX_RAW_DIM
                         )
+                        var uiRaw: Bitmap? = null
+                        var hd: Bitmap? = null
                         try {
                             val rawRotated = ProcessingEngine.rotate90Bitmap(fullRaw, page.rotation90)
-                            val uiRaw = scaleDownIfNeeded(rawRotated, 1600)
-                            val hd = ProcessingEngine.processGeometry(
+                            uiRaw = makeSafeUiRaw(rawRotated, fullRaw, 1600)
+                            hd = ProcessingEngine.processGeometry(
                                 source = fullRaw,
                                 rotation90 = page.rotation90,
                                 cropQuad = page.cropQuad,
                                 deskewAngle = page.deskewAngle,
                                 mode = engine,
-                                maxOutDim = 2200,
-                                rectifyQuad = page.rectifyQuad
+                                maxOutDim = 2400,
+                                rectifyQuad = page.rectifyQuad,
+                                documentAspect = page.documentAspect
                             )
-                            val fast = scaleDownIfNeeded(hd, 1000)
+                            val fast = scaleDownIfNeeded(hd!!, 1000)
 
-                            if (rawRotated !== fullRaw && rawRotated !== uiRaw) rawRotated.recycle()
+                            if (rawRotated !== fullRaw && rawRotated !== uiRaw && !rawRotated.isRecycled) {
+                                rawRotated.recycle()
+                            }
                             cachedRawRotated = uiRaw
                             cachedHdGeometry = hd
                             cachedFastGeometry = fast
@@ -1715,7 +1894,9 @@ class ScannerController(private val appContext: Context) {
                             cachedGeometryKey = geomKey
                             cachedEngineMode = engine
                         } finally {
-                            fullRaw.recycle()
+                            if (fullRaw !== uiRaw && fullRaw !== hd && !fullRaw.isRecycled) {
+                                fullRaw.recycle()
+                            }
                         }
                     }
 
@@ -1846,13 +2027,23 @@ class ScannerController(private val appContext: Context) {
                 mode = engine,
                 maxOutDim = 480,
                 rectifyQuad = page.rectifyQuad,
-                cleanParams = page.cleanParams
+                cleanParams = page.cleanParams,
+                documentAspect = page.documentAspect
             )
         } finally {
-            decoded.recycle()
+            if (!decoded.isRecycled) decoded.recycle()
         }
         AndroidBitmapAdapter.saveJpeg(processed, File(page.thumbnailPath), quality = 85)
-        processed.recycle()
+        if (!processed.isRecycled) processed.recycle()
+    }
+
+    private fun makeSafeUiRaw(rawRotated: Bitmap, fullRaw: Bitmap, maxDim: Int = 1600): Bitmap {
+        val scaled = scaleDownIfNeeded(rawRotated, maxDim)
+        return if (scaled === fullRaw) {
+            fullRaw.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            scaled
+        }
     }
 
     private fun scaleDownIfNeeded(src: Bitmap, maxDim: Int): Bitmap {

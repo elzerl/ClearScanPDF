@@ -74,6 +74,7 @@ object MagicColorProcessor {
         val refG = max(80f, p90G.toFloat())
         val refB = max(80f, p90B.toFloat())
         var vividNormCount = 0
+        var pastelDivCount = 0
         for (c in small.pixels) {
             val r = ((c ushr 16) and 0xFF).toFloat()
             val g = ((c ushr 8) and 0xFF).toFloat()
@@ -84,11 +85,18 @@ object MagicColorProcessor {
             val bn = (b * 255f / refB).coerceIn(0f, 255f)
             val normChroma = max(rn, max(gn, bn)) - min(rn, min(gn, bn))
             if (rawChroma >= 26f && normChroma >= 34f) vividNormCount++
+            if (rawChroma >= 14f && normChroma >= 16f) {
+                val isPinkPurple = (rn - gn >= 12f) && (bn >= gn - 4f)
+                val isBlueCyan = (bn - rn >= 10f)
+                val isGreen = (gn - rn >= 10f)
+                if (isPinkPurple || isBlueCyan || isGreen) pastelDivCount++
+            }
         }
 
         val vividFrac = vividNormCount.toFloat() / n.toFloat()
+        val pastelDivFrac = pastelDivCount.toFloat() / n.toFloat()
         val midtoneFrac = midtoneCount.toFloat() / n.toFloat()
-        if (vividFrac >= 0.08f || (vividFrac >= 0.045f && midtoneFrac >= 0.42f)) {
+        if (vividFrac >= 0.07f || pastelDivFrac >= 0.045f || (vividFrac >= 0.04f && midtoneFrac >= 0.40f)) {
             return FilterPreset.CAMSCAN_PRO
         }
 
@@ -453,6 +461,16 @@ object MagicColorProcessor {
                         g *= s
                         b *= s
                     }
+                }
+
+                // Gentle neutral-only paper-floor polish cleans white coloring margins without touching pastels
+                val finalLum = 0.299f * r + 0.587f * g + 0.114f * b
+                val finalChroma = max(r, max(g, b)) - min(r, min(g, b))
+                if (whiten > 0.40f && finalLum > 244f && finalChroma < 8f) {
+                    val t = ((finalLum - 244f) / 6f).coerceIn(0f, 1f)
+                    r += (255f - r) * t
+                    g += (255f - g) * t
+                    b += (255f - b) * t
                 }
 
                 val rr = r.roundToInt().coerceIn(0, 255)
